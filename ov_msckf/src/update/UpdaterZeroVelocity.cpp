@@ -19,6 +19,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "state/FilterTypes.h"
 #include "UpdaterZeroVelocity.h"
 
 #include "UpdaterHelper.h"
@@ -125,13 +126,13 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
   // Large final matrices used for update (we will compress these)
   int h_size = (integrated_accel_constraint) ? 12 : 9;
   int m_size = 6 * ((int)imu_recent.size() - 1);
-  Eigen::MatrixXd H = Eigen::MatrixXd::Zero(m_size, h_size);
-  Eigen::VectorXd res = Eigen::VectorXd::Zero(m_size);
+  filter::MatrixX H = filter::MatrixX::Zero(m_size, h_size);
+  filter::VectorX res = filter::VectorX::Zero(m_size);
 
   // IMU intrinsic calibration estimates (static)
-  Eigen::Matrix3d Dw = State::Dm(state->_options.imu_model, state->_calib_imu_dw->value());
-  Eigen::Matrix3d Da = State::Dm(state->_options.imu_model, state->_calib_imu_da->value());
-  Eigen::Matrix3d Tg = State::Tg(state->_calib_imu_tg->value());
+  filter::Matrix3 Dw = State::Dm(state->_options.imu_model, state->_calib_imu_dw->value());
+  filter::Matrix3 Da = State::Dm(state->_options.imu_model, state->_calib_imu_da->value());
+  filter::Matrix3 Tg = State::Tg(state->_calib_imu_tg->value());
 
   // Loop through all our IMU and construct the residual and Jacobian
   // TODO: should add jacobians here in respect to IMU intrinsics!!
@@ -145,8 +146,8 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
 
     // Precomputed values
     double dt = imu_recent.at(i + 1).timestamp - imu_recent.at(i).timestamp;
-    Eigen::Vector3d a_hat = state->_calib_imu_ACCtoIMU->Rot() * Da * (imu_recent.at(i).am - state->_imu->bias_a());
-    Eigen::Vector3d w_hat = state->_calib_imu_GYROtoIMU->Rot() * Dw * (imu_recent.at(i).wm - state->_imu->bias_g() - Tg * a_hat);
+    filter::Vector3 a_hat = state->_calib_imu_ACCtoIMU->Rot() * Da * (imu_recent.at(i).am - state->_imu->bias_a());
+    filter::Vector3 w_hat = state->_calib_imu_GYROtoIMU->Rot() * Dw * (imu_recent.at(i).wm - state->_imu->bias_g() - Tg * a_hat);
 
     // Measurement noise (convert from continuous to discrete)
     // NOTE: The dt time might be different if we have "cut" any imu measurements
@@ -166,15 +167,15 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
     }
 
     // Measurement Jacobian
-    Eigen::Matrix3d R_GtoI_jacob = (state->_options.do_fej) ? state->_imu->Rot_fej() : state->_imu->Rot();
-    H.block(6 * i + 0, 3, 3, 3) = -w_omega * Eigen::Matrix3d::Identity();
+    filter::Matrix3 R_GtoI_jacob = (state->_options.do_fej) ? state->_imu->Rot_fej() : state->_imu->Rot();
+    H.block(6 * i + 0, 3, 3, 3) = -w_omega * filter::Matrix3::Identity();
     if (!integrated_accel_constraint) {
       H.block(6 * i + 3, 0, 3, 3) = -w_accel * skew_x(R_GtoI_jacob * _gravity);
-      H.block(6 * i + 3, 6, 3, 3) = -w_accel * Eigen::Matrix3d::Identity();
+      H.block(6 * i + 3, 6, 3, 3) = -w_accel * filter::Matrix3::Identity();
     } else {
       H.block(6 * i + 3, 0, 3, 3) = -w_accel_v * R_GtoI_jacob.transpose() * skew_x(a_hat) * dt;
       H.block(6 * i + 3, 6, 3, 3) = -w_accel_v * R_GtoI_jacob.transpose() * dt;
-      H.block(6 * i + 3, 9, 3, 3) = w_accel_v * Eigen::Matrix3d::Identity();
+      H.block(6 * i + 3, 9, 3, 3) = w_accel_v * filter::Matrix3::Identity();
     }
     dt_summed += dt;
   }
@@ -187,22 +188,22 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
 
   // Multiply our noise matrix by a fixed amount
   // We typically need to treat the IMU as being "worst" to detect / not become overconfident
-  Eigen::MatrixXd R = _zupt_noise_multiplier * Eigen::MatrixXd::Identity(res.rows(), res.rows());
+  filter::MatrixX R = _zupt_noise_multiplier * filter::MatrixX::Identity(res.rows(), res.rows());
 
   // Next propagate the biases forward in time
   // NOTE: G*Qd*G^t = dt*Qd*dt = dt*(1/dt*Qc)*dt = dt*Qc
-  Eigen::MatrixXd Q_bias = Eigen::MatrixXd::Identity(6, 6);
+  filter::MatrixX Q_bias = filter::MatrixX::Identity(6, 6);
   Q_bias.block(0, 0, 3, 3) *= dt_summed * _noises.sigma_wb_2;
   Q_bias.block(3, 3, 3, 3) *= dt_summed * _noises.sigma_ab_2;
 
   // Chi2 distance check
   // NOTE: we also append the propagation we "would do before the update" if this was to be accepted (just the bias evolution)
   // NOTE: we don't propagate first since if we fail the chi2 then we just want to return and do normal logic
-  Eigen::MatrixXd P_marg = StateHelper::get_marginal_covariance(state, Hx_order);
+  filter::MatrixX P_marg = StateHelper::get_marginal_covariance(state, Hx_order);
   if (model_time_varying_bias) {
     P_marg.block(3, 3, 6, 6) += Q_bias;
   }
-  Eigen::MatrixXd S = H * P_marg * H.transpose() + R;
+  filter::MatrixX S = H * P_marg * H.transpose() + R;
   double chi2 = res.dot(S.llt().solve(res));
 
   // Get our threshold (we precompute up to 1000 but handle the case that it is more)
@@ -265,7 +266,7 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
     // Next propagate the biases forward in time
     // NOTE: G*Qd*G^t = dt*Qd*dt = dt*Qc
     if (model_time_varying_bias) {
-      Eigen::MatrixXd Phi_bias = Eigen::MatrixXd::Identity(6, 6);
+      filter::MatrixX Phi_bias = filter::MatrixX::Identity(6, 6);
       std::vector<std::shared_ptr<Type>> Phi_order;
       Phi_order.push_back(state->_imu->bg());
       Phi_order.push_back(state->_imu->ba());
@@ -284,15 +285,15 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
     _prop->propagate_and_clone(state, time1_cam);
 
     // Create the update system!
-    H = Eigen::MatrixXd::Zero(9, 15);
-    res = Eigen::VectorXd::Zero(9);
-    R = Eigen::MatrixXd::Identity(9, 9);
+    H = filter::MatrixX::Zero(9, 15);
+    res = filter::VectorX::Zero(9);
+    R = filter::MatrixX::Identity(9, 9);
 
     // residual (order is ori, pos, vel)
-    Eigen::Matrix3d R_GtoI0 = state->_clones_IMU.at(time0_cam)->Rot();
-    Eigen::Vector3d p_I0inG = state->_clones_IMU.at(time0_cam)->pos();
-    Eigen::Matrix3d R_GtoI1 = state->_clones_IMU.at(time1_cam)->Rot();
-    Eigen::Vector3d p_I1inG = state->_clones_IMU.at(time1_cam)->pos();
+    filter::Matrix3 R_GtoI0 = state->_clones_IMU.at(time0_cam)->Rot();
+    filter::Vector3 p_I0inG = state->_clones_IMU.at(time0_cam)->pos();
+    filter::Matrix3 R_GtoI1 = state->_clones_IMU.at(time1_cam)->Rot();
+    filter::Vector3 p_I1inG = state->_clones_IMU.at(time1_cam)->pos();
     res.block(0, 0, 3, 1) = -log_so3(R_GtoI0 * R_GtoI1.transpose());
     res.block(3, 0, 3, 1) = p_I1inG - p_I0inG;
     res.block(6, 0, 3, 1) = state->_imu->vel();
@@ -306,11 +307,11 @@ bool UpdaterZeroVelocity::try_update(std::shared_ptr<State> state, double timest
     if (state->_options.do_fej) {
       R_GtoI0 = state->_clones_IMU.at(time0_cam)->Rot_fej();
     }
-    H.block(0, 0, 3, 3) = Eigen::Matrix3d::Identity();
+    H.block(0, 0, 3, 3) = filter::Matrix3::Identity();
     H.block(0, 6, 3, 3) = -R_GtoI0;
-    H.block(3, 3, 3, 3) = -Eigen::Matrix3d::Identity();
-    H.block(3, 9, 3, 3) = Eigen::Matrix3d::Identity();
-    H.block(6, 12, 3, 3) = Eigen::Matrix3d::Identity();
+    H.block(3, 3, 3, 3) = -filter::Matrix3::Identity();
+    H.block(3, 9, 3, 3) = filter::Matrix3::Identity();
+    H.block(6, 12, 3, 3) = filter::Matrix3::Identity();
 
     // noise (order is ori, pos, vel)
     R.block(0, 0, 3, 3) *= std::pow(1e-2, 2);

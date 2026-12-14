@@ -48,6 +48,10 @@ class State;
 class UpdaterMSCKF {
 
 public:
+#ifdef OPENVINS_TIDESENSE
+  inline static size_t replay_chi2_tested = 0;
+  inline static size_t replay_chi2_rejected = 0;
+#endif
   /**
    * @brief Default constructor for our MSCKF updater
    *

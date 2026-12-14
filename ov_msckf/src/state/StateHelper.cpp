@@ -19,6 +19,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#ifdef OPENVINS_FP32_BACKEND
+#include "msckf-policy.h"
+#include "mixed-covariance.h"
+#include <cstdlib>
+#include <cstring>
+#endif
+#include "state/FilterTypes.h"
 #include "StateHelper.h"
 
 #include "state/State.h"
@@ -34,8 +41,8 @@ using namespace ov_type;
 using namespace ov_msckf;
 
 void StateHelper::EKFPropagation(std::shared_ptr<State> state, const std::vector<std::shared_ptr<Type>> &order_NEW,
-                                 const std::vector<std::shared_ptr<Type>> &order_OLD, const Eigen::MatrixXd &Phi,
-                                 const Eigen::MatrixXd &Q) {
+                                 const std::vector<std::shared_ptr<Type>> &order_OLD, const filter::MatrixX &Phi,
+                                 const filter::MatrixX &Q) {
 
   // We need at least one old and new variable
   if (order_NEW.empty() || order_OLD.empty()) {
@@ -67,6 +74,13 @@ void StateHelper::EKFPropagation(std::shared_ptr<State> state, const std::vector
   assert(size_order_NEW == Q.cols());
   assert(size_order_NEW == Q.rows());
 
+#ifdef OPENVINS_FP32_BACKEND
+  if (tidesense_openvins::mixed_covariance()) {
+    tidesense_openvins::propagate_covariance(state->_Cov, order_OLD, Phi, Q, order_NEW.front()->id());
+    return;
+  }
+
+#endif
   // Get the location in small phi for each measuring variable
   int current_it = 0;
   std::vector<int> Phi_id;
@@ -77,7 +91,7 @@ void StateHelper::EKFPropagation(std::shared_ptr<State> state, const std::vector
 
   // Loop through all our old states and get the state transition times it
   // Cov_PhiT = [ Pxx ] [ Phi' ]'
-  Eigen::MatrixXd Cov_PhiT = Eigen::MatrixXd::Zero(state->_Cov.rows(), Phi.rows());
+  filter::MatrixX Cov_PhiT = filter::MatrixX::Zero(state->_Cov.rows(), Phi.rows());
   for (size_t i = 0; i < order_OLD.size(); i++) {
     std::shared_ptr<Type> var = order_OLD.at(i);
     Cov_PhiT.noalias() +=
@@ -85,7 +99,7 @@ void StateHelper::EKFPropagation(std::shared_ptr<State> state, const std::vector
   }
 
   // Get Phi_NEW*Covariance*Phi_NEW^t + Q
-  Eigen::MatrixXd Phi_Cov_PhiT = Q.selfadjointView<Eigen::Upper>();
+  filter::MatrixX Phi_Cov_PhiT = Q.selfadjointView<Eigen::Upper>();
   for (size_t i = 0; i < order_OLD.size(); i++) {
     std::shared_ptr<Type> var = order_OLD.at(i);
     Phi_Cov_PhiT.noalias() += Phi.block(0, Phi_id[i], Phi.rows(), var->size()) * Cov_PhiT.block(var->id(), 0, var->size(), Phi.rows());
@@ -98,9 +112,12 @@ void StateHelper::EKFPropagation(std::shared_ptr<State> state, const std::vector
   state->_Cov.block(start_id, 0, phi_size, total_size) = Cov_PhiT.transpose();
   state->_Cov.block(0, start_id, total_size, phi_size) = Cov_PhiT;
   state->_Cov.block(start_id, start_id, phi_size, phi_size) = Phi_Cov_PhiT;
+#ifdef OPENVINS_FP32_BACKEND
+  state->_Cov = (0.5f * (state->_Cov + state->_Cov.transpose())).eval();
+#endif
 
   // We should check if we are not positive semi-definitate (i.e. negative diagionals is not s.p.d)
-  Eigen::VectorXd diags = state->_Cov.diagonal();
+  filter::VectorX diags = state->_Cov.diagonal();
   bool found_neg = false;
   for (int i = 0; i < diags.rows(); i++) {
     if (diags(i) < 0.0) {
@@ -113,78 +130,109 @@ void StateHelper::EKFPropagation(std::shared_ptr<State> state, const std::vector
   }
 }
 
-void StateHelper::EKFUpdate(std::shared_ptr<State> state, const std::vector<std::shared_ptr<Type>> &H_order, const Eigen::MatrixXd &H,
-                            const Eigen::VectorXd &res, const Eigen::MatrixXd &R) {
+void StateHelper::EKFUpdate(std::shared_ptr<State> state, const std::vector<std::shared_ptr<Type>> &H_order, const filter::MatrixX &H,
+                            const filter::VectorX &res, const filter::MatrixX &R) {
 
   //==========================================================
   //==========================================================
   // Part of the Kalman Gain K = (P*H^T)*S^{-1} = M*S^{-1}
   assert(res.rows() == R.rows());
   assert(H.rows() == res.rows());
-  Eigen::MatrixXd M_a = Eigen::MatrixXd::Zero(state->_Cov.rows(), res.rows());
+  auto standard_update = [&]() -> filter::VectorX {
+    filter::MatrixX M_a = filter::MatrixX::Zero(state->_Cov.rows(), res.rows());
 
-  // Get the location in small jacobian for each measuring variable
-  int current_it = 0;
-  std::vector<int> H_id;
-  for (const auto &meas_var : H_order) {
-    H_id.push_back(current_it);
-    current_it += meas_var->size();
-  }
-
-  //==========================================================
-  //==========================================================
-  // For each active variable find its M = P*H^T
-  for (const auto &var : state->_variables) {
-    // Sum up effect of each subjacobian = K_i= \sum_m (P_im Hm^T)
-    Eigen::MatrixXd M_i = Eigen::MatrixXd::Zero(var->size(), res.rows());
-    for (size_t i = 0; i < H_order.size(); i++) {
-      std::shared_ptr<Type> meas_var = H_order[i];
-      M_i.noalias() += state->_Cov.block(var->id(), meas_var->id(), var->size(), meas_var->size()) *
-                       H.block(0, H_id[i], H.rows(), meas_var->size()).transpose();
+    // Get the location in small jacobian for each measuring variable
+    int current_it = 0;
+    std::vector<int> H_id;
+    for (const auto &meas_var : H_order) {
+      H_id.push_back(current_it);
+      current_it += meas_var->size();
     }
-    M_a.block(var->id(), 0, var->size(), res.rows()) = M_i;
-  }
 
-  //==========================================================
-  //==========================================================
-  // Get covariance of the involved terms
-  Eigen::MatrixXd P_small = StateHelper::get_marginal_covariance(state, H_order);
-
-  // Residual covariance S = H*Cov*H' + R
-  Eigen::MatrixXd S(R.rows(), R.rows());
-  S.triangularView<Eigen::Upper>() = H * P_small * H.transpose();
-  S.triangularView<Eigen::Upper>() += R;
-  // Eigen::MatrixXd S = H * P_small * H.transpose() + R;
-
-  // Invert our S (should we use a more stable method here??)
-  Eigen::MatrixXd Sinv = Eigen::MatrixXd::Identity(R.rows(), R.rows());
-  S.selfadjointView<Eigen::Upper>().llt().solveInPlace(Sinv);
-  Eigen::MatrixXd K = M_a * Sinv.selfadjointView<Eigen::Upper>();
-  // Eigen::MatrixXd K = M_a * S.inverse();
-
-  // Update Covariance
-  state->_Cov.triangularView<Eigen::Upper>() -= K * M_a.transpose();
-  state->_Cov = state->_Cov.selfadjointView<Eigen::Upper>();
-  // Cov -= K * M_a.transpose();
-  // Cov = 0.5*(Cov+Cov.transpose());
-
-  // We should check if we are not positive semi-definitate (i.e. negative diagionals is not s.p.d)
-  Eigen::VectorXd diags = state->_Cov.diagonal();
-  bool found_neg = false;
-  for (int i = 0; i < diags.rows(); i++) {
-    if (diags(i) < 0.0) {
-      PRINT_WARNING(RED "StateHelper::EKFUpdate() - diagonal at %d is %.2f\n" RESET, i, diags(i));
-      found_neg = true;
+    //==========================================================
+    //==========================================================
+#ifdef OPENVINS_FP32_BACKEND
+    // Pack the measured covariance columns for one matrix product.
+    const char *packed = std::getenv("OPENVINS_FP32_PACKED_MA");
+    if (packed && std::strcmp(packed, "1") == 0) {
+      filter::MatrixX P_meas(state->_Cov.rows(), H.cols());
+      for (size_t i = 0; i < H_order.size(); ++i) {
+        P_meas.middleCols(H_id[i], H_order[i]->size()) =
+            state->_Cov.middleCols(H_order[i]->id(), H_order[i]->size());
+      }
+      M_a.noalias() = P_meas * H.transpose();
+    } else
+#endif
+    // For each active variable find its M = P*H^T
+    for (const auto &var : state->_variables) {
+      // Sum up effect of each subjacobian = K_i= \sum_m (P_im Hm^T)
+      filter::MatrixX M_i = filter::MatrixX::Zero(var->size(), res.rows());
+      for (size_t i = 0; i < H_order.size(); i++) {
+        std::shared_ptr<Type> meas_var = H_order[i];
+        M_i.noalias() += state->_Cov.block(var->id(), meas_var->id(), var->size(), meas_var->size()) *
+                         H.block(0, H_id[i], H.rows(), meas_var->size()).transpose();
+      }
+      M_a.block(var->id(), 0, var->size(), res.rows()) = M_i;
     }
-  }
-  if (found_neg) {
-    std::exit(EXIT_FAILURE);
-  }
 
-  // Calculate our delta and update all our active states
-  Eigen::VectorXd dx = K * res;
+    //==========================================================
+    //==========================================================
+    // Get covariance of the involved terms
+    filter::MatrixX P_small = StateHelper::get_marginal_covariance(state, H_order);
+
+    // Residual covariance S = H*Cov*H' + R
+    filter::MatrixX S(R.rows(), R.rows());
+    S.triangularView<Eigen::Upper>() = H * P_small * H.transpose();
+    S.triangularView<Eigen::Upper>() += R;
+    // filter::MatrixX S = H * P_small * H.transpose() + R;
+
+    // Invert our S (should we use a more stable method here??)
+    filter::MatrixX Sinv = filter::MatrixX::Identity(R.rows(), R.rows());
+    S.selfadjointView<Eigen::Upper>().llt().solveInPlace(Sinv);
+    filter::MatrixX K = M_a * Sinv.selfadjointView<Eigen::Upper>();
+    // filter::MatrixX K = M_a * S.inverse();
+
+    // Update Covariance
+    state->_Cov.triangularView<Eigen::Upper>() -= K * M_a.transpose();
+    state->_Cov = state->_Cov.selfadjointView<Eigen::Upper>();
+    // Cov -= K * M_a.transpose();
+    // Cov = 0.5*(Cov+Cov.transpose());
+
+    // We should check if we are not positive semi-definitate (i.e. negative diagionals is not s.p.d)
+    filter::VectorX diags = state->_Cov.diagonal();
+    bool found_neg = false;
+    for (int i = 0; i < diags.rows(); i++) {
+      if (diags(i) < 0.0) {
+        PRINT_WARNING(RED "StateHelper::EKFUpdate() - diagonal at %d is %.2f\n" RESET, i, diags(i));
+        found_neg = true;
+      }
+    }
+    if (found_neg) {
+      std::exit(EXIT_FAILURE);
+    }
+
+    return K * res;
+  };
+
+#ifdef OPENVINS_FP32_BACKEND
+  nano_ekf::Correction correction(state->_Cov);
+  filter::VectorX dx = tidesense_openvins::mixed_covariance()
+      ? tidesense_openvins::update_covariance(state->_Cov, H_order, H, res, R)
+      : standard_update();
+  const nano_ekf::Estimate pre(state);
+  correction.adjust(state, state->_Cov, H_order, H, res, dx);
+#else
+  filter::VectorX dx = standard_update();
+#endif
   for (size_t i = 0; i < state->_variables.size(); i++) {
     state->_variables.at(i)->update(dx.block(state->_variables.at(i)->id(), 0, state->_variables.at(i)->size(), 1));
+#ifdef OPENVINS_FP32_BACKEND
+  }
+  if (nano_ekf::options().csv.is_open()) {
+    const char *kind = nano_ekf::frame.msckf ? "msckf" : nano_ekf::frame.zupt ? "zupt" : "other";
+    nano_ekf::write(kind, pre, nano_ekf::Estimate(state), correction.rows, correction.before,
+                    correction.after, correction.dp, correction.dv);
+#endif
   }
 
   // If we are doing online intrinsic calibration we should update our camera objects
@@ -196,7 +244,7 @@ void StateHelper::EKFUpdate(std::shared_ptr<State> state, const std::vector<std:
   }
 }
 
-void StateHelper::set_initial_covariance(std::shared_ptr<State> state, const Eigen::MatrixXd &covariance,
+void StateHelper::set_initial_covariance(std::shared_ptr<State> state, const filter::MatrixX &covariance,
                                          const std::vector<std::shared_ptr<ov_type::Type>> &order) {
 
   // We need to loop through each element and overwrite the current covariance values
@@ -223,7 +271,7 @@ void StateHelper::set_initial_covariance(std::shared_ptr<State> state, const Eig
   state->_Cov = state->_Cov.selfadjointView<Eigen::Upper>();
 }
 
-Eigen::MatrixXd StateHelper::get_marginal_covariance(std::shared_ptr<State> state,
+filter::MatrixX StateHelper::get_marginal_covariance(std::shared_ptr<State> state,
                                                      const std::vector<std::shared_ptr<Type>> &small_variables) {
 
   // Calculate the marginal covariance size we need to make our matrix
@@ -233,7 +281,7 @@ Eigen::MatrixXd StateHelper::get_marginal_covariance(std::shared_ptr<State> stat
   }
 
   // Construct our return covariance
-  Eigen::MatrixXd Small_cov = Eigen::MatrixXd::Zero(cov_size, cov_size);
+  filter::MatrixX Small_cov = filter::MatrixX::Zero(cov_size, cov_size);
 
   // For each variable, lets copy over all other variable cross terms
   // Note: this copies over itself to when i_index=k_index
@@ -253,13 +301,13 @@ Eigen::MatrixXd StateHelper::get_marginal_covariance(std::shared_ptr<State> stat
   return Small_cov;
 }
 
-Eigen::MatrixXd StateHelper::get_full_covariance(std::shared_ptr<State> state) {
+filter::MatrixX StateHelper::get_full_covariance(std::shared_ptr<State> state) {
 
   // Size of the covariance is the active
   int cov_size = (int)state->_Cov.rows();
 
   // Construct our return covariance
-  Eigen::MatrixXd full_cov = Eigen::MatrixXd::Zero(cov_size, cov_size);
+  filter::MatrixX full_cov = filter::MatrixX::Zero(cov_size, cov_size);
 
   // Copy in the active state elements
   full_cov.block(0, 0, state->_Cov.rows(), state->_Cov.rows()) = state->_Cov;
@@ -294,7 +342,7 @@ void StateHelper::marginalize(std::shared_ptr<State> state, std::shared_ptr<Type
   int marg_id = marg->id();
   int x2_size = (int)state->_Cov.rows() - marg_id - marg_size;
 
-  Eigen::MatrixXd Cov_new(state->_Cov.rows() - marg_size, state->_Cov.rows() - marg_size);
+  filter::MatrixX Cov_new(state->_Cov.rows() - marg_size, state->_Cov.rows() - marg_size);
 
   // P_(x_1,x_1)
   Cov_new.block(0, 0, marg_id, marg_id) = state->_Cov.block(0, 0, marg_id, marg_id);
@@ -311,6 +359,9 @@ void StateHelper::marginalize(std::shared_ptr<State> state, std::shared_ptr<Type
   // Now set new covariance
   // state->_Cov.resize(Cov_new.rows(),Cov_new.cols());
   state->_Cov = Cov_new;
+#ifdef OPENVINS_FP32_BACKEND
+  state->_Cov = (0.5f * (state->_Cov + state->_Cov.transpose())).eval();
+#endif
   // state->Cov() = 0.5*(Cov_new+Cov_new.transpose());
   assert(state->_Cov.rows() == Cov_new.rows());
 
@@ -346,7 +397,7 @@ std::shared_ptr<Type> StateHelper::clone(std::shared_ptr<State> state, std::shar
   int new_loc = (int)state->_Cov.rows();
 
   // Resize both our covariance to the new size
-  state->_Cov.conservativeResizeLike(Eigen::MatrixXd::Zero(old_size + total_size, old_size + total_size));
+  state->_Cov.conservativeResizeLike(filter::MatrixX::Zero(old_size + total_size, old_size + total_size));
 
   // What is the new state, and variable we inserted
   const std::vector<std::shared_ptr<Type>> new_variables = state->_variables;
@@ -391,8 +442,8 @@ std::shared_ptr<Type> StateHelper::clone(std::shared_ptr<State> state, std::shar
 }
 
 bool StateHelper::initialize(std::shared_ptr<State> state, std::shared_ptr<Type> new_variable,
-                             const std::vector<std::shared_ptr<Type>> &H_order, Eigen::MatrixXd &H_R, Eigen::MatrixXd &H_L,
-                             Eigen::MatrixXd &R, Eigen::VectorXd &res, double chi_2_mult) {
+                             const std::vector<std::shared_ptr<Type>> &H_order, filter::MatrixX &H_R, filter::MatrixX &H_L,
+                             filter::MatrixX &R, filter::VectorX &res, double chi_2_mult) {
 
   // Check that this new variable is not already initialized
   if (std::find(state->_variables.begin(), state->_variables.end(), new_variable) != state->_variables.end()) {
@@ -442,24 +493,24 @@ bool StateHelper::initialize(std::shared_ptr<State> state, std::shared_ptr<Type>
 
   // Separate into initializing and updating portions
   // 1. Invertible initializing system
-  Eigen::MatrixXd Hxinit = H_R.block(0, 0, new_var_size, H_R.cols());
-  Eigen::MatrixXd H_finit = H_L.block(0, 0, new_var_size, new_var_size);
-  Eigen::VectorXd resinit = res.block(0, 0, new_var_size, 1);
-  Eigen::MatrixXd Rinit = R.block(0, 0, new_var_size, new_var_size);
+  filter::MatrixX Hxinit = H_R.block(0, 0, new_var_size, H_R.cols());
+  filter::MatrixX H_finit = H_L.block(0, 0, new_var_size, new_var_size);
+  filter::VectorX resinit = res.block(0, 0, new_var_size, 1);
+  filter::MatrixX Rinit = R.block(0, 0, new_var_size, new_var_size);
 
   // 2. Nullspace projected updating system
-  Eigen::MatrixXd Hup = H_R.block(new_var_size, 0, H_R.rows() - new_var_size, H_R.cols());
-  Eigen::VectorXd resup = res.block(new_var_size, 0, res.rows() - new_var_size, 1);
-  Eigen::MatrixXd Rup = R.block(new_var_size, new_var_size, R.rows() - new_var_size, R.rows() - new_var_size);
+  filter::MatrixX Hup = H_R.block(new_var_size, 0, H_R.rows() - new_var_size, H_R.cols());
+  filter::VectorX resup = res.block(new_var_size, 0, res.rows() - new_var_size, 1);
+  filter::MatrixX Rup = R.block(new_var_size, new_var_size, R.rows() - new_var_size, R.rows() - new_var_size);
 
   //==========================================================
   //==========================================================
 
   // Do mahalanobis distance testing
-  Eigen::MatrixXd P_up = get_marginal_covariance(state, H_order);
+  filter::MatrixX P_up = get_marginal_covariance(state, H_order);
   assert(Rup.rows() == Hup.rows());
   assert(Hup.cols() == P_up.cols());
-  Eigen::MatrixXd S = Hup * P_up * Hup.transpose() + Rup;
+  filter::MatrixX S = Hup * P_up * Hup.transpose() + Rup;
   double chi2 = resup.dot(S.llt().solve(resup));
 
   // Get what our threshold should be
@@ -482,8 +533,8 @@ bool StateHelper::initialize(std::shared_ptr<State> state, std::shared_ptr<Type>
 }
 
 void StateHelper::initialize_invertible(std::shared_ptr<State> state, std::shared_ptr<Type> new_variable,
-                                        const std::vector<std::shared_ptr<Type>> &H_order, const Eigen::MatrixXd &H_R,
-                                        const Eigen::MatrixXd &H_L, const Eigen::MatrixXd &R, const Eigen::VectorXd &res) {
+                                        const std::vector<std::shared_ptr<Type>> &H_order, const filter::MatrixX &H_R,
+                                        const filter::MatrixX &H_L, const filter::MatrixX &R, const filter::VectorX &res) {
 
   // Check that this new variable is not already initialized
   if (std::find(state->_variables.begin(), state->_variables.end(), new_variable) != state->_variables.end()) {
@@ -516,7 +567,7 @@ void StateHelper::initialize_invertible(std::shared_ptr<State> state, std::share
   assert(res.rows() == R.rows());
   assert(H_L.rows() == res.rows());
   assert(H_L.rows() == H_R.rows());
-  Eigen::MatrixXd M_a = Eigen::MatrixXd::Zero(state->_Cov.rows(), res.rows());
+  filter::MatrixX M_a = filter::MatrixX::Zero(state->_Cov.rows(), res.rows());
 
   // Get the location in small jacobian for each measuring variable
   int current_it = 0;
@@ -531,7 +582,7 @@ void StateHelper::initialize_invertible(std::shared_ptr<State> state, std::share
   // For each active variable find its M = P*H^T
   for (const auto &var : state->_variables) {
     // Sum up effect of each subjacobian= K_i= \sum_m (P_im Hm^T)
-    Eigen::MatrixXd M_i = Eigen::MatrixXd::Zero(var->size(), res.rows());
+    filter::MatrixX M_i = filter::MatrixX::Zero(var->size(), res.rows());
     for (size_t i = 0; i < H_order.size(); i++) {
       std::shared_ptr<Type> meas_var = H_order.at(i);
       M_i += state->_Cov.block(var->id(), meas_var->id(), var->size(), meas_var->size()) *
@@ -543,22 +594,22 @@ void StateHelper::initialize_invertible(std::shared_ptr<State> state, std::share
   //==========================================================
   //==========================================================
   // Get covariance of this small jacobian
-  Eigen::MatrixXd P_small = StateHelper::get_marginal_covariance(state, H_order);
+  filter::MatrixX P_small = StateHelper::get_marginal_covariance(state, H_order);
 
   // M = H_R*Cov*H_R' + R
-  Eigen::MatrixXd M(H_R.rows(), H_R.rows());
+  filter::MatrixX M(H_R.rows(), H_R.rows());
   M.triangularView<Eigen::Upper>() = H_R * P_small * H_R.transpose();
   M.triangularView<Eigen::Upper>() += R;
 
   // Covariance of the variable/landmark that will be initialized
   assert(H_L.rows() == H_L.cols());
   assert(H_L.rows() == new_variable->size());
-  Eigen::MatrixXd H_Linv = H_L.inverse();
-  Eigen::MatrixXd P_LL = H_Linv * M.selfadjointView<Eigen::Upper>() * H_Linv.transpose();
+  filter::MatrixX H_Linv = H_L.inverse();
+  filter::MatrixX P_LL = H_Linv * M.selfadjointView<Eigen::Upper>() * H_Linv.transpose();
 
   // Augment the covariance matrix
   size_t oldSize = state->_Cov.rows();
-  state->_Cov.conservativeResizeLike(Eigen::MatrixXd::Zero(oldSize + new_variable->size(), oldSize + new_variable->size()));
+  state->_Cov.conservativeResizeLike(filter::MatrixX::Zero(oldSize + new_variable->size(), oldSize + new_variable->size()));
   state->_Cov.block(0, oldSize, oldSize, new_variable->size()).noalias() = -M_a * H_Linv.transpose();
   state->_Cov.block(oldSize, 0, new_variable->size(), oldSize) = state->_Cov.block(0, oldSize, oldSize, new_variable->size()).transpose();
   state->_Cov.block(oldSize, oldSize, new_variable->size(), new_variable->size()) = P_LL;
@@ -576,7 +627,7 @@ void StateHelper::initialize_invertible(std::shared_ptr<State> state, std::share
   // PRINT_DEBUG(ss.str().c_str());
 }
 
-void StateHelper::augment_clone(std::shared_ptr<State> state, Eigen::Matrix<double, 3, 1> last_w) {
+void StateHelper::augment_clone(std::shared_ptr<State> state, Eigen::Matrix<filter::Scalar, 3, 1> last_w) {
 
   // We can't insert a clone that occured at the same timestamp!
   if (state->_clones_IMU.find(state->_timestamp) != state->_clones_IMU.end()) {
@@ -603,7 +654,7 @@ void StateHelper::augment_clone(std::shared_ptr<State> state, Eigen::Matrix<doub
   // http://journals.sagepub.com/doi/pdf/10.1177/0278364913515286
   if (state->_options.do_calib_camera_timeoffset) {
     // Jacobian to augment by
-    Eigen::Matrix<double, 6, 1> dnc_dt = Eigen::MatrixXd::Zero(6, 1);
+    Eigen::Matrix<filter::Scalar, 6, 1> dnc_dt = filter::MatrixX::Zero(6, 1);
     dnc_dt.block(0, 0, 3, 1) = last_w;
     dnc_dt.block(3, 0, 3, 1) = state->_imu->vel();
     // Augment covariance with time offset Jacobian

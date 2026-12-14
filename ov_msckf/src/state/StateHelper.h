@@ -22,6 +22,7 @@
 #ifndef OV_MSCKF_STATE_HELPER_H
 #define OV_MSCKF_STATE_HELPER_H
 
+#include "state/FilterTypes.h"
 #include <Eigen/Eigen>
 #include <memory>
 
@@ -74,8 +75,8 @@ public:
    * @param Q Additive state propagation noise matrix (size order_NEW by size order_NEW)
    */
   static void EKFPropagation(std::shared_ptr<State> state, const std::vector<std::shared_ptr<ov_type::Type>> &order_NEW,
-                             const std::vector<std::shared_ptr<ov_type::Type>> &order_OLD, const Eigen::MatrixXd &Phi,
-                             const Eigen::MatrixXd &Q);
+                             const std::vector<std::shared_ptr<ov_type::Type>> &order_OLD, const filter::MatrixX &Phi,
+                             const filter::MatrixX &Q);
 
   /**
    * @brief Performs EKF update of the state (see @ref linear-meas page)
@@ -85,8 +86,8 @@ public:
    * @param res Residual of updating measurement
    * @param R Updating measurement covariance
    */
-  static void EKFUpdate(std::shared_ptr<State> state, const std::vector<std::shared_ptr<ov_type::Type>> &H_order, const Eigen::MatrixXd &H,
-                        const Eigen::VectorXd &res, const Eigen::MatrixXd &R);
+  static void EKFUpdate(std::shared_ptr<State> state, const std::vector<std::shared_ptr<ov_type::Type>> &H_order, const filter::MatrixX &H,
+                        const filter::VectorX &res, const filter::MatrixX &R);
 
   /**
    * @brief This will set the initial covaraince of the specified state elements.
@@ -95,7 +96,7 @@ public:
    * @param covariance The covariance of the system state
    * @param order Order of the covariance matrix
    */
-  static void set_initial_covariance(std::shared_ptr<State> state, const Eigen::MatrixXd &covariance,
+  static void set_initial_covariance(std::shared_ptr<State> state, const filter::MatrixX &covariance,
                                      const std::vector<std::shared_ptr<ov_type::Type>> &order);
 
   /**
@@ -109,7 +110,7 @@ public:
    * @param small_variables Vector of variables whose marginal covariance is desired
    * @return Marginal covariance of the passed variables
    */
-  static Eigen::MatrixXd get_marginal_covariance(std::shared_ptr<State> state,
+  static filter::MatrixX get_marginal_covariance(std::shared_ptr<State> state,
                                                  const std::vector<std::shared_ptr<ov_type::Type>> &small_variables);
 
   /**
@@ -122,7 +123,7 @@ public:
    * @param state Pointer to state
    * @return Covariance of current state
    */
-  static Eigen::MatrixXd get_full_covariance(std::shared_ptr<State> state);
+  static filter::MatrixX get_full_covariance(std::shared_ptr<State> state);
 
   /**
    * @brief Marginalizes a variable, properly modifying the ordering/covariances in the state
@@ -163,8 +164,8 @@ public:
    * @param chi_2_mult Value we should multiply the chi2 threshold by (larger means it will be accepted more measurements)
    */
   static bool initialize(std::shared_ptr<State> state, std::shared_ptr<ov_type::Type> new_variable,
-                         const std::vector<std::shared_ptr<ov_type::Type>> &H_order, Eigen::MatrixXd &H_R, Eigen::MatrixXd &H_L,
-                         Eigen::MatrixXd &R, Eigen::VectorXd &res, double chi_2_mult);
+                         const std::vector<std::shared_ptr<ov_type::Type>> &H_order, filter::MatrixX &H_R, filter::MatrixX &H_L,
+                         filter::MatrixX &R, filter::VectorX &res, double chi_2_mult);
 
   /**
    * @brief Initializes new variable into covariance (H_L must be invertible)
@@ -181,8 +182,8 @@ public:
    * @param res Residual of initializing measurements
    */
   static void initialize_invertible(std::shared_ptr<State> state, std::shared_ptr<ov_type::Type> new_variable,
-                                    const std::vector<std::shared_ptr<ov_type::Type>> &H_order, const Eigen::MatrixXd &H_R,
-                                    const Eigen::MatrixXd &H_L, const Eigen::MatrixXd &R, const Eigen::VectorXd &res);
+                                    const std::vector<std::shared_ptr<ov_type::Type>> &H_order, const filter::MatrixX &H_R,
+                                    const filter::MatrixX &H_L, const filter::MatrixX &R, const filter::VectorX &res);
 
   /**
    * @brief Augment the state with a stochastic copy of the current IMU pose
@@ -210,7 +211,7 @@ public:
    * @param state Pointer to state
    * @param last_w The estimated angular velocity at cloning time (used to estimate imu-cam time offset)
    */
-  static void augment_clone(std::shared_ptr<State> state, Eigen::Matrix<double, 3, 1> last_w);
+  static void augment_clone(std::shared_ptr<State> state, Eigen::Matrix<filter::Scalar, 3, 1> last_w);
 
   /**
    * @brief Remove the oldest clone, if we have more then the max clone count!!

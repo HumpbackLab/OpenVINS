@@ -22,6 +22,7 @@
 #ifndef OV_MSCKF_UPDATER_HELPER_H
 #define OV_MSCKF_UPDATER_HELPER_H
 
+#include "state/FilterTypes.h"
 #include <Eigen/Eigen>
 #include <memory>
 #include <unordered_map>
@@ -75,16 +76,16 @@ public:
     double anchor_clone_timestamp = -1;
 
     /// Triangulated position of this feature, in the anchor frame
-    Eigen::Vector3d p_FinA;
+    filter::Vector3 p_FinA;
 
     /// Triangulated position of this feature, in the anchor frame first estimate
-    Eigen::Vector3d p_FinA_fej;
+    filter::Vector3 p_FinA_fej;
 
     /// Triangulated position of this feature, in the global frame
-    Eigen::Vector3d p_FinG;
+    filter::Vector3 p_FinG;
 
     /// Triangulated position of this feature, in the global frame first estimate
-    Eigen::Vector3d p_FinG_fej;
+    filter::Vector3 p_FinG_fej;
   };
 
   /**
@@ -96,8 +97,8 @@ public:
    * @param[out] H_x Extra Jacobians in respect to the state (for example anchored pose)
    * @param[out] x_order Extra variables our extra Jacobian has (for example anchored pose)
    */
-  static void get_feature_jacobian_representation(std::shared_ptr<State> state, UpdaterHelperFeature &feature, Eigen::MatrixXd &H_f,
-                                                  std::vector<Eigen::MatrixXd> &H_x, std::vector<std::shared_ptr<ov_type::Type>> &x_order);
+  static void get_feature_jacobian_representation(std::shared_ptr<State> state, UpdaterHelperFeature &feature, filter::MatrixX &H_f,
+                                                  std::vector<filter::MatrixX> &H_x, std::vector<std::shared_ptr<ov_type::Type>> &x_order);
 
   /**
    * @brief Will construct the "stacked" Jacobians for a single feature from all its measurements
@@ -109,8 +110,8 @@ public:
    * @param[out] res Measurement residual for this feature
    * @param[out] x_order Extra variables our extra Jacobian has (for example anchored pose)
    */
-  static void get_feature_jacobian_full(std::shared_ptr<State> state, UpdaterHelperFeature &feature, Eigen::MatrixXd &H_f,
-                                        Eigen::MatrixXd &H_x, Eigen::VectorXd &res, std::vector<std::shared_ptr<ov_type::Type>> &x_order);
+  static void get_feature_jacobian_full(std::shared_ptr<State> state, UpdaterHelperFeature &feature, filter::MatrixX &H_f,
+                                        filter::MatrixX &H_x, filter::VectorX &res, std::vector<std::shared_ptr<ov_type::Type>> &x_order);
 
   /**
    * @brief This will project the left nullspace of H_f onto the linear system.
@@ -123,7 +124,7 @@ public:
    * @param H_x State jacobian
    * @param res Measurement residual
    */
-  static void nullspace_project_inplace(Eigen::MatrixXd &H_f, Eigen::MatrixXd &H_x, Eigen::VectorXd &res);
+  static void nullspace_project_inplace(filter::MatrixX &H_f, filter::MatrixX &H_x, filter::VectorX &res);
 
   /**
    * @brief This will perform measurement compression
@@ -134,7 +135,7 @@ public:
    * @param H_x State jacobian
    * @param res Measurement residual
    */
-  static void measurement_compress_inplace(Eigen::MatrixXd &H_x, Eigen::VectorXd &res);
+  static void measurement_compress_inplace(filter::MatrixX &H_x, filter::VectorX &res);
 };
 
 } // namespace ov_msckf

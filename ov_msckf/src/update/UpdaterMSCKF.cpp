@@ -19,6 +19,10 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#ifdef OPENVINS_FP32_BACKEND
+#include "msckf-policy.h"
+#endif
+#include "state/FilterTypes.h"
 #include "UpdaterMSCKF.h"
 
 #include "UpdaterHelper.h"
@@ -35,6 +39,9 @@
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/math/distributions/chi_squared.hpp>
 
+#ifdef OPENVINS_TIDESENSE
+#include "utils/replay_profile.h"
+#endif
 using namespace ov_core;
 using namespace ov_type;
 using namespace ov_msckf;
@@ -61,6 +68,9 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
   if (feature_vec.empty())
     return;
 
+#ifdef OPENVINS_TIDESENSE
+  replay_profile::Chain profile(replay_profile::Clean);
+#endif
   // Start timing
   boost::posix_time::ptime rT0, rT1, rT2, rT3, rT4, rT5;
   rT0 = boost::posix_time::microsec_clock::local_time();
@@ -93,6 +103,9 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     }
   }
   rT1 = boost::posix_time::microsec_clock::local_time();
+#ifdef OPENVINS_TIDESENSE
+  profile.next(replay_profile::Triangulate);
+#endif
 
   // 2. Create vector of cloned *CAMERA* poses at each of our clone timesteps
   std::unordered_map<size_t, std::unordered_map<double, FeatureInitializer::ClonePose>> clones_cam;
@@ -103,11 +116,17 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     for (const auto &clone_imu : state->_clones_IMU) {
 
       // Get current camera pose
-      Eigen::Matrix<double, 3, 3> R_GtoCi = clone_calib.second->Rot() * clone_imu.second->Rot();
-      Eigen::Matrix<double, 3, 1> p_CioinG = clone_imu.second->pos() - R_GtoCi.transpose() * clone_calib.second->pos();
+      Eigen::Matrix<filter::Scalar, 3, 3> R_GtoCi = clone_calib.second->Rot() * clone_imu.second->Rot();
+      Eigen::Matrix<filter::Scalar, 3, 1> p_CioinG = clone_imu.second->pos() - R_GtoCi.transpose() * clone_calib.second->pos();
 
       // Append to our map
+#ifdef OPENVINS_FP32_BACKEND
+      const Eigen::Matrix3d R_GtoCi_fp64 = R_GtoCi.cast<double>();
+      const Eigen::Vector3d p_CioinG_fp64 = p_CioinG.cast<double>();
+      clones_cami.insert({clone_imu.first, FeatureInitializer::ClonePose(R_GtoCi_fp64, p_CioinG_fp64)});
+#else
       clones_cami.insert({clone_imu.first, FeatureInitializer::ClonePose(R_GtoCi, p_CioinG)});
+#endif
     }
 
     // Append to our map
@@ -141,6 +160,12 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     it1++;
   }
   rT2 = boost::posix_time::microsec_clock::local_time();
+#ifdef OPENVINS_TIDESENSE
+  profile.next(replay_profile::System);
+#endif
+#ifdef OPENVINS_FP32_BACKEND
+  nano_ekf::frame.visual.triangulated = feature_vec.size();
+#endif
 
   // Calculate the max possible measurement size
   size_t max_meas_size = 0;
@@ -158,8 +183,8 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
   }
 
   // Large Jacobian and residual of *all* features for this update
-  Eigen::VectorXd res_big = Eigen::VectorXd::Zero(max_meas_size);
-  Eigen::MatrixXd Hx_big = Eigen::MatrixXd::Zero(max_meas_size, max_hx_size);
+  filter::VectorX res_big = filter::VectorX::Zero(max_meas_size);
+  filter::MatrixX Hx_big = filter::MatrixX::Zero(max_meas_size, max_hx_size);
   std::unordered_map<std::shared_ptr<Type>, size_t> Hx_mapping;
   std::vector<std::shared_ptr<Type>> Hx_order_big;
   size_t ct_jacob = 0;
@@ -194,9 +219,9 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     }
 
     // Our return values (feature jacobian, state jacobian, residual, and order of state jacobian)
-    Eigen::MatrixXd H_f;
-    Eigen::MatrixXd H_x;
-    Eigen::VectorXd res;
+    filter::MatrixX H_f;
+    filter::MatrixX H_x;
+    filter::VectorX res;
     std::vector<std::shared_ptr<Type>> Hx_order;
 
     // Get the Jacobian for this feature
@@ -206,9 +231,9 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     UpdaterHelper::nullspace_project_inplace(H_f, H_x, res);
 
     /// Chi2 distance check
-    Eigen::MatrixXd P_marg = StateHelper::get_marginal_covariance(state, Hx_order);
-    Eigen::MatrixXd S = H_x * P_marg * H_x.transpose();
-    S.diagonal() += _options.sigma_pix_sq * Eigen::VectorXd::Ones(S.rows());
+    filter::MatrixX P_marg = StateHelper::get_marginal_covariance(state, Hx_order);
+    filter::MatrixX S = H_x * P_marg * H_x.transpose();
+    S.diagonal() += _options.sigma_pix_sq * filter::VectorX::Ones(S.rows());
     double chi2 = res.dot(S.llt().solve(res));
 
     // Get our threshold (we precompute up to 500 but handle the case that it is more)
@@ -222,7 +247,13 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     }
 
     // Check if we should delete or not
+#ifdef OPENVINS_TIDESENSE
+    ++replay_chi2_tested;
+#endif
     if (chi2 > _options.chi2_multipler * chi2_check) {
+#ifdef OPENVINS_TIDESENSE
+      ++replay_chi2_rejected;
+#endif
       (*it2)->to_delete = true;
       it2 = feature_vec.erase(it2);
       // PRINT_DEBUG("featid = %d\n", feat.featid);
@@ -233,6 +264,10 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
       continue;
     }
 
+#ifdef OPENVINS_FP32_BACKEND
+    if (nano_ekf::options().guard || nano_ekf::options().huber || nano_ekf::options().csv.is_open())
+      nano_ekf::frame.visual.accept(**it2, clones_cam, _options.sigma_pix, H_x, res);
+#endif
     // We are good!!! Append to our large H vector
     size_t ct_hx = 0;
     for (const auto &var : Hx_order) {
@@ -255,6 +290,9 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     it2++;
   }
   rT3 = boost::posix_time::microsec_clock::local_time();
+#ifdef OPENVINS_TIDESENSE
+  profile.next(replay_profile::Compress);
+#endif
 
   // We have appended all features to our Hx_big, res_big
   // Delete it so we do not reuse information
@@ -277,9 +315,12 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     return;
   }
   rT4 = boost::posix_time::microsec_clock::local_time();
+#ifdef OPENVINS_TIDESENSE
+  profile.next(replay_profile::Ekf);
+#endif
 
   // Our noise is isotropic, so make it here after our compression
-  Eigen::MatrixXd R_big = _options.sigma_pix_sq * Eigen::MatrixXd::Identity(res_big.rows(), res_big.rows());
+  filter::MatrixX R_big = _options.sigma_pix_sq * filter::MatrixX::Identity(res_big.rows(), res_big.rows());
 
   // 6. With all good features update the state
   StateHelper::EKFUpdate(state, Hx_order_big, Hx_big, res_big, R_big);

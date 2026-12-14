@@ -22,6 +22,7 @@
 #ifndef OV_MSCKF_STATE_H
 #define OV_MSCKF_STATE_H
 
+#include "state/FilterTypes.h"
 #include <map>
 #include <memory>
 #include <mutex>
@@ -88,10 +89,10 @@ public:
    *
    * @return 3x3 matrix of current imu gyroscope / accelerometer intrinsics
    */
-  static Eigen::Matrix3d Dm(StateOptions::ImuModel imu_model, const Eigen::MatrixXd &vec) {
+  static filter::Matrix3 Dm(StateOptions::ImuModel imu_model, const filter::MatrixX &vec) {
     assert(vec.rows() == 6);
     assert(vec.cols() == 1);
-    Eigen::Matrix3d D_matrix = Eigen::Matrix3d::Identity();
+    filter::Matrix3 D_matrix = filter::Matrix3::Identity();
     if (imu_model == StateOptions::ImuModel::KALIBR) {
       D_matrix << vec(0), 0, 0, vec(1), vec(3), 0, vec(2), vec(4), vec(5);
     } else {
@@ -107,10 +108,10 @@ public:
    *
    * @return 3x3 matrix of current gravity sensitivity
    */
-  static Eigen::Matrix3d Tg(const Eigen::MatrixXd &vec) {
+  static filter::Matrix3 Tg(const filter::MatrixX &vec) {
     assert(vec.rows() == 9);
     assert(vec.cols() == 1);
-    Eigen::Matrix3d Tg = Eigen::Matrix3d::Zero();
+    filter::Matrix3 Tg = filter::Matrix3::Zero();
     Tg << vec(0), vec(3), vec(6), vec(1), vec(4), vec(7), vec(2), vec(5), vec(8);
     return Tg;
   }
@@ -186,7 +187,7 @@ private:
   friend class StateHelper;
 
   /// Covariance of all active variables
-  Eigen::MatrixXd _Cov;
+  filter::MatrixX _Cov;
 
   /// Vector of variables
   std::vector<std::shared_ptr<ov_type::Type>> _variables;

@@ -22,6 +22,7 @@
 #ifndef OV_MSCKF_STATE_PROPAGATOR_H
 #define OV_MSCKF_STATE_PROPAGATOR_H
 
+#include "state/FilterTypes.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -122,8 +123,8 @@ public:
    * @param covariance The propagated covariance (q_GtoI, p_IinG, v_IinI, w_IinI)
    * @return True if we were able to propagate the state to the current timestep
    */
-  bool fast_state_propagate(std::shared_ptr<State> state, double timestamp, Eigen::Matrix<double, 13, 1> &state_plus,
-                            Eigen::Matrix<double, 12, 12> &covariance);
+  bool fast_state_propagate(std::shared_ptr<State> state, double timestamp, Eigen::Matrix<filter::Scalar, 13, 1> &state_plus,
+                            Eigen::Matrix<filter::Scalar, 12, 12> &covariance);
 
   /**
    * @brief Helper function that given current imu data, will select imu readings between the two times.
@@ -181,7 +182,7 @@ public:
    * @param state Pointer to state
    * @param w_uncorrected Angular velocity in a frame with bias and gravity sensitivity removed
    */
-  static Eigen::MatrixXd compute_H_Dw(std::shared_ptr<State> state, const Eigen::Vector3d &w_uncorrected);
+  static filter::MatrixX compute_H_Dw(std::shared_ptr<State> state, const filter::Vector3 &w_uncorrected);
 
   /**
    * @brief compute the Jacobians for Da
@@ -201,7 +202,7 @@ public:
    * @param state Pointer to state
    * @param a_uncorrected Linear acceleration in gyro frame with bias removed
    */
-  static Eigen::MatrixXd compute_H_Da(std::shared_ptr<State> state, const Eigen::Vector3d &a_uncorrected);
+  static filter::MatrixX compute_H_Da(std::shared_ptr<State> state, const filter::Vector3 &a_uncorrected);
 
   /**
    * @brief compute the Jacobians for Tg
@@ -217,7 +218,7 @@ public:
    * @param state Pointer to state
    * @param a_inI Linear acceleration with bias removed
    */
-  static Eigen::MatrixXd compute_H_Tg(std::shared_ptr<State> state, const Eigen::Vector3d &a_inI);
+  static filter::MatrixX compute_H_Tg(std::shared_ptr<State> state, const filter::Vector3 &a_inI);
 
 protected:
   /**
@@ -237,7 +238,7 @@ protected:
    * @param Qd Discrete-time noise covariance over the interval
    */
   void predict_and_compute(std::shared_ptr<State> state, const ov_core::ImuData &data_minus, const ov_core::ImuData &data_plus,
-                           Eigen::MatrixXd &F, Eigen::MatrixXd &Qd);
+                           filter::MatrixX &F, filter::MatrixX &Qd);
 
   /**
    * @brief Discrete imu mean propagation.
@@ -263,8 +264,8 @@ protected:
    * @param new_v The resulting new velocity after integration
    * @param new_p The resulting new position after integration
    */
-  void predict_mean_discrete(std::shared_ptr<State> state, double dt, const Eigen::Vector3d &w_hat, const Eigen::Vector3d &a_hat,
-                             Eigen::Vector4d &new_q, Eigen::Vector3d &new_v, Eigen::Vector3d &new_p);
+  void predict_mean_discrete(std::shared_ptr<State> state, double dt, const filter::Vector3 &w_hat, const filter::Vector3 &a_hat,
+                             filter::Vector4 &new_q, filter::Vector3 &new_v, filter::Vector3 &new_p);
 
   /**
    * @brief RK4 imu mean propagation.
@@ -292,9 +293,9 @@ protected:
    * @param new_v The resulting new velocity after integration
    * @param new_p The resulting new position after integration
    */
-  void predict_mean_rk4(std::shared_ptr<State> state, double dt, const Eigen::Vector3d &w_hat1, const Eigen::Vector3d &a_hat1,
-                        const Eigen::Vector3d &w_hat2, const Eigen::Vector3d &a_hat2, Eigen::Vector4d &new_q, Eigen::Vector3d &new_v,
-                        Eigen::Vector3d &new_p);
+  void predict_mean_rk4(std::shared_ptr<State> state, double dt, const filter::Vector3 &w_hat1, const filter::Vector3 &a_hat1,
+                        const filter::Vector3 &w_hat2, const filter::Vector3 &a_hat2, filter::Vector4 &new_q, filter::Vector3 &new_v,
+                        filter::Vector3 &new_p);
 
   /**
    * @brief Analytically compute the integration components based on ACI^2
@@ -355,8 +356,8 @@ protected:
    * @param a_hat Linear acceleration with bias removed
    * @param Xi_sum All the needed integration components, including R_k, Xi_1, Xi_2, Jr, Xi_3, Xi_4 in order
    */
-  void compute_Xi_sum(std::shared_ptr<State> state, double dt, const Eigen::Vector3d &w_hat, const Eigen::Vector3d &a_hat,
-                      Eigen::Matrix<double, 3, 18> &Xi_sum);
+  void compute_Xi_sum(std::shared_ptr<State> state, double dt, const filter::Vector3 &w_hat, const filter::Vector3 &a_hat,
+                      Eigen::Matrix<filter::Scalar, 3, 18> &Xi_sum);
 
   /**
    * @brief Analytically predict IMU mean based on ACI^2
@@ -380,8 +381,8 @@ protected:
    * @param new_p The resulting new position after integration
    * @param Xi_sum All the needed integration components, including R_k, Xi_1, Xi_2, Jr, Xi_3, Xi_4
    */
-  void predict_mean_analytic(std::shared_ptr<State> state, double dt, const Eigen::Vector3d &w_hat, const Eigen::Vector3d &a_hat,
-                             Eigen::Vector4d &new_q, Eigen::Vector3d &new_v, Eigen::Vector3d &new_p, Eigen::Matrix<double, 3, 18> &Xi_sum);
+  void predict_mean_analytic(std::shared_ptr<State> state, double dt, const filter::Vector3 &w_hat, const filter::Vector3 &a_hat,
+                             filter::Vector4 &new_q, filter::Vector3 &new_v, filter::Vector3 &new_p, Eigen::Matrix<filter::Scalar, 3, 18> &Xi_sum);
 
   /**
    * @brief Analytically compute state transition matrix F and noise Jacobian G based on ACI^2
@@ -403,10 +404,10 @@ protected:
    * @param F State transition matrix
    * @param G Noise Jacobian
    */
-  void compute_F_and_G_analytic(std::shared_ptr<State> state, double dt, const Eigen::Vector3d &w_hat, const Eigen::Vector3d &a_hat,
-                                const Eigen::Vector3d &w_uncorrected, const Eigen::Vector3d &a_uncorrected, const Eigen::Vector4d &new_q,
-                                const Eigen::Vector3d &new_v, const Eigen::Vector3d &new_p, const Eigen::Matrix<double, 3, 18> &Xi_sum,
-                                Eigen::MatrixXd &F, Eigen::MatrixXd &G);
+  void compute_F_and_G_analytic(std::shared_ptr<State> state, double dt, const filter::Vector3 &w_hat, const filter::Vector3 &a_hat,
+                                const filter::Vector3 &w_uncorrected, const filter::Vector3 &a_uncorrected, const filter::Vector4 &new_q,
+                                const filter::Vector3 &new_v, const filter::Vector3 &new_p, const Eigen::Matrix<filter::Scalar, 3, 18> &Xi_sum,
+                                filter::MatrixX &F, filter::MatrixX &G);
 
   /**
    * @brief compute state transition matrix F and noise Jacobian G
@@ -427,9 +428,9 @@ protected:
    * @param F State transition matrix
    * @param G Noise Jacobian
    */
-  void compute_F_and_G_discrete(std::shared_ptr<State> state, double dt, const Eigen::Vector3d &w_hat, const Eigen::Vector3d &a_hat,
-                                const Eigen::Vector3d &w_uncorrected, const Eigen::Vector3d &a_uncorrected, const Eigen::Vector4d &new_q,
-                                const Eigen::Vector3d &new_v, const Eigen::Vector3d &new_p, Eigen::MatrixXd &F, Eigen::MatrixXd &G);
+  void compute_F_and_G_discrete(std::shared_ptr<State> state, double dt, const filter::Vector3 &w_hat, const filter::Vector3 &a_hat,
+                                const filter::Vector3 &w_uncorrected, const filter::Vector3 &a_uncorrected, const filter::Vector4 &new_q,
+                                const filter::Vector3 &new_v, const filter::Vector3 &new_p, filter::MatrixX &F, filter::MatrixX &G);
 
   /// Container for the noise values
   NoiseManager _noises;
@@ -439,7 +440,7 @@ protected:
   std::mutex imu_data_mtx;
 
   /// Gravity vector
-  Eigen::Vector3d _gravity;
+  filter::Vector3 _gravity;
 
   // Estimate for time offset at last propagation time
   double last_prop_time_offset = 0.0;
@@ -448,8 +449,8 @@ protected:
   // Cache of the last fast propagated state
   std::atomic<bool> cache_imu_valid;
   double cache_state_time;
-  Eigen::MatrixXd cache_state_est;
-  Eigen::MatrixXd cache_state_covariance;
+  filter::MatrixX cache_state_est;
+  filter::MatrixX cache_state_covariance;
   double cache_t_off;
 };
 

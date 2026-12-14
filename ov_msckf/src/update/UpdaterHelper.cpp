@@ -19,6 +19,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#ifdef OPENVINS_TIDESENSE
+#include <cstdlib>
+#include <cstring>
+#include <Eigen/QR>
+#endif
+#include "state/FilterTypes.h"
 #include "UpdaterHelper.h"
 
 #include "state/State.h"
@@ -29,8 +35,8 @@ using namespace ov_core;
 using namespace ov_type;
 using namespace ov_msckf;
 
-void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> state, UpdaterHelperFeature &feature, Eigen::MatrixXd &H_f,
-                                                        std::vector<Eigen::MatrixXd> &H_x, std::vector<std::shared_ptr<Type>> &x_order) {
+void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> state, UpdaterHelperFeature &feature, filter::MatrixX &H_f,
+                                                        std::vector<filter::MatrixX> &H_x, std::vector<std::shared_ptr<Type>> &x_order) {
 
   // Global XYZ representation
   if (feature.feat_representation == LandmarkRepresentation::Representation::GLOBAL_3D) {
@@ -43,14 +49,14 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
   if (feature.feat_representation == LandmarkRepresentation::Representation::GLOBAL_FULL_INVERSE_DEPTH) {
 
     // Get the feature linearization point
-    Eigen::Matrix<double, 3, 1> p_FinG = (state->_options.do_fej) ? feature.p_FinG_fej : feature.p_FinG;
+    Eigen::Matrix<filter::Scalar, 3, 1> p_FinG = (state->_options.do_fej) ? feature.p_FinG_fej : feature.p_FinG;
 
     // Get inverse depth representation (should match what is in Landmark.cpp)
     double g_rho = 1 / p_FinG.norm();
     double g_phi = std::acos(g_rho * p_FinG(2));
     // double g_theta = std::asin(g_rho*p_FinG(1)/std::sin(g_phi));
     double g_theta = std::atan2(p_FinG(1), p_FinG(0));
-    Eigen::Matrix<double, 3, 1> p_invFinG;
+    Eigen::Matrix<filter::Scalar, 3, 1> p_invFinG;
     p_invFinG(0) = g_theta;
     p_invFinG(1) = g_phi;
     p_invFinG(2) = g_rho;
@@ -78,26 +84,26 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
   assert(feature.anchor_cam_id != -1);
 
   // Anchor pose orientation and position, and camera calibration for our anchor camera
-  Eigen::Matrix3d R_ItoC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->Rot();
-  Eigen::Vector3d p_IinC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->pos();
-  Eigen::Matrix3d R_GtoI = state->_clones_IMU.at(feature.anchor_clone_timestamp)->Rot();
-  Eigen::Vector3d p_IinG = state->_clones_IMU.at(feature.anchor_clone_timestamp)->pos();
-  Eigen::Vector3d p_FinA = feature.p_FinA;
+  filter::Matrix3 R_ItoC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->Rot();
+  filter::Vector3 p_IinC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->pos();
+  filter::Matrix3 R_GtoI = state->_clones_IMU.at(feature.anchor_clone_timestamp)->Rot();
+  filter::Vector3 p_IinG = state->_clones_IMU.at(feature.anchor_clone_timestamp)->pos();
+  filter::Vector3 p_FinA = feature.p_FinA;
 
   // If I am doing FEJ, I should FEJ the anchor states (should we fej calibration???)
   // Also get the FEJ position of the feature if we are
   if (state->_options.do_fej) {
     // "Best" feature in the global frame
-    Eigen::Vector3d p_FinG_best = R_GtoI.transpose() * R_ItoC.transpose() * (feature.p_FinA - p_IinC) + p_IinG;
+    filter::Vector3 p_FinG_best = R_GtoI.transpose() * R_ItoC.transpose() * (feature.p_FinA - p_IinC) + p_IinG;
     // Transform the best into our anchor frame using FEJ
     R_GtoI = state->_clones_IMU.at(feature.anchor_clone_timestamp)->Rot_fej();
     p_IinG = state->_clones_IMU.at(feature.anchor_clone_timestamp)->pos_fej();
     p_FinA = (R_GtoI.transpose() * R_ItoC.transpose()).transpose() * (p_FinG_best - p_IinG) + p_IinC;
   }
-  Eigen::Matrix3d R_CtoG = R_GtoI.transpose() * R_ItoC.transpose();
+  filter::Matrix3 R_CtoG = R_GtoI.transpose() * R_ItoC.transpose();
 
   // Jacobian for our anchor pose
-  Eigen::Matrix<double, 3, 6> H_anc;
+  Eigen::Matrix<filter::Scalar, 3, 6> H_anc;
   H_anc.block(0, 0, 3, 3).noalias() = -R_GtoI.transpose() * skew_x(R_ItoC.transpose() * (p_FinA - p_IinC));
   H_anc.block(0, 3, 3, 3).setIdentity();
 
@@ -107,7 +113,7 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
 
   // Get calibration Jacobians (for anchor clone)
   if (state->_options.do_calib_camera_pose) {
-    Eigen::Matrix<double, 3, 6> H_calib;
+    Eigen::Matrix<filter::Scalar, 3, 6> H_calib;
     H_calib.block(0, 0, 3, 3).noalias() = -R_CtoG * skew_x(p_FinA - p_IinC);
     H_calib.block(0, 3, 3, 3) = -R_CtoG;
     x_order.push_back(state->_calib_IMUtoCAM.at(feature.anchor_cam_id));
@@ -127,7 +133,7 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
     double a_rho = 1 / p_FinA.norm();
     double a_phi = std::acos(a_rho * p_FinA(2));
     double a_theta = std::atan2(p_FinA(1), p_FinA(0));
-    Eigen::Matrix<double, 3, 1> p_invFinA;
+    Eigen::Matrix<filter::Scalar, 3, 1> p_invFinA;
     p_invFinA(0) = a_theta;
     p_invFinA(1) = a_phi;
     p_invFinA(2) = a_rho;
@@ -141,7 +147,7 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
     // assert(p_invFinA(2,0)>=0.0);
 
     // Jacobian of anchored 3D position wrt inverse depth parameters
-    Eigen::Matrix<double, 3, 3> d_pfinA_dpinv;
+    Eigen::Matrix<filter::Scalar, 3, 3> d_pfinA_dpinv;
     d_pfinA_dpinv << -(1.0 / rho) * sin_th * sin_phi, (1.0 / rho) * cos_th * cos_phi, -(1.0 / (rho * rho)) * cos_th * sin_phi,
         (1.0 / rho) * cos_th * sin_phi, (1.0 / rho) * sin_th * cos_phi, -(1.0 / (rho * rho)) * sin_th * sin_phi, 0.0,
         -(1.0 / rho) * sin_phi, -(1.0 / (rho * rho)) * cos_phi;
@@ -153,7 +159,7 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
   if (feature.feat_representation == LandmarkRepresentation::Representation::ANCHORED_MSCKF_INVERSE_DEPTH) {
 
     // Get inverse depth representation (should match what is in Landmark.cpp)
-    Eigen::Matrix<double, 3, 1> p_invFinA_MSCKF;
+    Eigen::Matrix<filter::Scalar, 3, 1> p_invFinA_MSCKF;
     p_invFinA_MSCKF(0) = p_FinA(0) / p_FinA(2);
     p_invFinA_MSCKF(1) = p_FinA(1) / p_FinA(2);
     p_invFinA_MSCKF(2) = 1 / p_FinA(2);
@@ -164,7 +170,7 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
     double rho = p_invFinA_MSCKF(2, 0);
 
     // Jacobian of anchored 3D position wrt inverse depth parameters
-    Eigen::Matrix<double, 3, 3> d_pfinA_dpinv;
+    Eigen::Matrix<filter::Scalar, 3, 3> d_pfinA_dpinv;
     d_pfinA_dpinv << (1.0 / rho), 0.0, -(1.0 / (rho * rho)) * alpha, 0.0, (1.0 / rho), -(1.0 / (rho * rho)) * beta, 0.0, 0.0,
         -(1.0 / (rho * rho));
     H_f = R_CtoG * d_pfinA_dpinv;
@@ -176,10 +182,10 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
 
     // Get inverse depth representation (should match what is in Landmark.cpp)
     double rho = 1.0 / p_FinA(2);
-    Eigen::Vector3d bearing = rho * p_FinA;
+    filter::Vector3 bearing = rho * p_FinA;
 
     // Jacobian of anchored 3D position wrt inverse depth parameters
-    Eigen::Vector3d d_pfinA_drho;
+    filter::Vector3 d_pfinA_drho;
     d_pfinA_drho << -(1.0 / (rho * rho)) * bearing;
     H_f = R_CtoG * d_pfinA_drho;
     return;
@@ -189,8 +195,8 @@ void UpdaterHelper::get_feature_jacobian_representation(std::shared_ptr<State> s
   assert(false);
 }
 
-void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, UpdaterHelperFeature &feature, Eigen::MatrixXd &H_f,
-                                              Eigen::MatrixXd &H_x, Eigen::VectorXd &res, std::vector<std::shared_ptr<Type>> &x_order) {
+void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, UpdaterHelperFeature &feature, filter::MatrixX &H_f,
+                                              filter::MatrixX &H_x, filter::VectorX &res, std::vector<std::shared_ptr<Type>> &x_order) {
 
   // Total number of measurements for this feature
   int total_meas = 0;
@@ -265,23 +271,23 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
 
   // Calculate the position of this feature in the global frame
   // If anchored, then we need to calculate the position of the feature in the global
-  Eigen::Vector3d p_FinG = feature.p_FinG;
+  filter::Vector3 p_FinG = feature.p_FinG;
   if (LandmarkRepresentation::is_relative_representation(feature.feat_representation)) {
     // Assert that we have an anchor pose for this feature
     assert(feature.anchor_cam_id != -1);
     // Get calibration for our anchor camera
-    Eigen::Matrix3d R_ItoC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->Rot();
-    Eigen::Vector3d p_IinC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->pos();
+    filter::Matrix3 R_ItoC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->Rot();
+    filter::Vector3 p_IinC = state->_calib_IMUtoCAM.at(feature.anchor_cam_id)->pos();
     // Anchor pose orientation and position
-    Eigen::Matrix3d R_GtoI = state->_clones_IMU.at(feature.anchor_clone_timestamp)->Rot();
-    Eigen::Vector3d p_IinG = state->_clones_IMU.at(feature.anchor_clone_timestamp)->pos();
+    filter::Matrix3 R_GtoI = state->_clones_IMU.at(feature.anchor_clone_timestamp)->Rot();
+    filter::Vector3 p_IinG = state->_clones_IMU.at(feature.anchor_clone_timestamp)->pos();
     // Feature in the global frame
     p_FinG = R_GtoI.transpose() * R_ItoC.transpose() * (feature.p_FinA - p_IinC) + p_IinG;
   }
 
   // Calculate the position of this feature in the global frame FEJ
   // If anchored, then we can use the "best" p_FinG since the value of p_FinA does not matter
-  Eigen::Vector3d p_FinG_fej = feature.p_FinG_fej;
+  filter::Vector3 p_FinG_fej = feature.p_FinG_fej;
   if (LandmarkRepresentation::is_relative_representation(feature.feat_representation)) {
     p_FinG_fej = p_FinG;
   }
@@ -292,14 +298,14 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
   // Allocate our residual and Jacobians
   int c = 0;
   int jacobsize = (feature.feat_representation != LandmarkRepresentation::Representation::ANCHORED_INVERSE_DEPTH_SINGLE) ? 3 : 1;
-  res = Eigen::VectorXd::Zero(2 * total_meas);
-  H_f = Eigen::MatrixXd::Zero(2 * total_meas, jacobsize);
-  H_x = Eigen::MatrixXd::Zero(2 * total_meas, total_hx);
+  res = filter::VectorX::Zero(2 * total_meas);
+  H_f = filter::MatrixX::Zero(2 * total_meas, jacobsize);
+  H_x = filter::MatrixX::Zero(2 * total_meas, total_hx);
 
   // Derivative of p_FinG in respect to feature representation.
   // This only needs to be computed once and thus we pull it out of the loop
-  Eigen::MatrixXd dpfg_dlambda;
-  std::vector<Eigen::MatrixXd> dpfg_dx;
+  filter::MatrixX dpfg_dlambda;
+  std::vector<filter::MatrixX> dpfg_dx;
   std::vector<std::shared_ptr<Type>> dpfg_dx_order;
   UpdaterHelper::get_feature_jacobian_representation(state, feature, dpfg_dlambda, dpfg_dx, dpfg_dx_order);
 
@@ -316,8 +322,8 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
     // Our calibration between the IMU and CAMi frames
     std::shared_ptr<Vec> distortion = state->_cam_intrinsics.at(pair.first);
     std::shared_ptr<PoseJPL> calibration = state->_calib_IMUtoCAM.at(pair.first);
-    Eigen::Matrix3d R_ItoC = calibration->Rot();
-    Eigen::Vector3d p_IinC = calibration->pos();
+    filter::Matrix3 R_ItoC = calibration->Rot();
+    filter::Vector3 p_IinC = calibration->pos();
 
     // Loop through all measurements for this specific camera
     for (size_t m = 0; m < feature.timestamps[pair.first].size(); m++) {
@@ -327,23 +333,23 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
 
       // Get current IMU clone state
       std::shared_ptr<PoseJPL> clone_Ii = state->_clones_IMU.at(feature.timestamps[pair.first].at(m));
-      Eigen::Matrix3d R_GtoIi = clone_Ii->Rot();
-      Eigen::Vector3d p_IiinG = clone_Ii->pos();
+      filter::Matrix3 R_GtoIi = clone_Ii->Rot();
+      filter::Vector3 p_IiinG = clone_Ii->pos();
 
       // Get current feature in the IMU
-      Eigen::Vector3d p_FinIi = R_GtoIi * (p_FinG - p_IiinG);
+      filter::Vector3 p_FinIi = R_GtoIi * (p_FinG - p_IiinG);
 
       // Project the current feature into the current frame of reference
-      Eigen::Vector3d p_FinCi = R_ItoC * p_FinIi + p_IinC;
-      Eigen::Vector2d uv_norm;
+      filter::Vector3 p_FinCi = R_ItoC * p_FinIi + p_IinC;
+      filter::Vector2 uv_norm;
       uv_norm << p_FinCi(0) / p_FinCi(2), p_FinCi(1) / p_FinCi(2);
 
       // Distort the normalized coordinates (radtan or fisheye)
-      Eigen::Vector2d uv_dist;
+      filter::Vector2 uv_dist;
       uv_dist = state->_cam_intrinsics_cameras.at(pair.first)->distort_d(uv_norm);
 
       // Our residual
-      Eigen::Vector2d uv_m;
+      filter::Vector2 uv_m;
       uv_m << (double)feature.uvs[pair.first].at(m)(0), (double)feature.uvs[pair.first].at(m)(1);
       res.block(2 * c, 0, 2, 1) = uv_m - uv_dist;
 
@@ -363,18 +369,25 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
       }
 
       // Compute Jacobians in respect to normalized image coordinates and possibly the camera intrinsics
-      Eigen::MatrixXd dz_dzn, dz_dzeta;
+#ifdef OPENVINS_FP32_BACKEND
+      Eigen::MatrixXd dz_dzn_fp64, dz_dzeta_fp64;
+      state->_cam_intrinsics_cameras.at(pair.first)->compute_distort_jacobian(uv_norm, dz_dzn_fp64, dz_dzeta_fp64);
+      filter::MatrixX dz_dzn = dz_dzn_fp64.cast<filter::Scalar>();
+      filter::MatrixX dz_dzeta = dz_dzeta_fp64.cast<filter::Scalar>();
+#else
+      filter::MatrixX dz_dzn, dz_dzeta;
       state->_cam_intrinsics_cameras.at(pair.first)->compute_distort_jacobian(uv_norm, dz_dzn, dz_dzeta);
+#endif
 
       // Normalized coordinates in respect to projection function
-      Eigen::MatrixXd dzn_dpfc = Eigen::MatrixXd::Zero(2, 3);
+      filter::MatrixX dzn_dpfc = filter::MatrixX::Zero(2, 3);
       dzn_dpfc << 1 / p_FinCi(2), 0, -p_FinCi(0) / (p_FinCi(2) * p_FinCi(2)), 0, 1 / p_FinCi(2), -p_FinCi(1) / (p_FinCi(2) * p_FinCi(2));
 
       // Derivative of p_FinCi in respect to p_FinIi
-      Eigen::MatrixXd dpfc_dpfg = R_ItoC * R_GtoIi;
+      filter::MatrixX dpfc_dpfg = R_ItoC * R_GtoIi;
 
       // Derivative of p_FinCi in respect to camera clone state
-      Eigen::MatrixXd dpfc_dclone = Eigen::MatrixXd::Zero(3, 6);
+      filter::MatrixX dpfc_dclone = filter::MatrixX::Zero(3, 6);
       dpfc_dclone.block(0, 0, 3, 3).noalias() = R_ItoC * skew_x(p_FinIi);
       dpfc_dclone.block(0, 3, 3, 3) = -dpfc_dpfg;
 
@@ -382,8 +395,8 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
       //=========================================================================
 
       // Precompute some matrices
-      Eigen::MatrixXd dz_dpfc = dz_dzn * dzn_dpfc;
-      Eigen::MatrixXd dz_dpfg = dz_dpfc * dpfc_dpfg;
+      filter::MatrixX dz_dpfc = dz_dzn * dzn_dpfc;
+      filter::MatrixX dz_dpfg = dz_dpfc * dpfc_dpfg;
 
       // CHAINRULE: get the total feature Jacobian
       H_f.block(2 * c, 0, 2, H_f.cols()).noalias() = dz_dpfg * dpfg_dlambda;
@@ -404,9 +417,9 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
       if (state->_options.do_calib_camera_pose) {
 
         // Calculate the Jacobian
-        Eigen::MatrixXd dpfc_dcalib = Eigen::MatrixXd::Zero(3, 6);
+        filter::MatrixX dpfc_dcalib = filter::MatrixX::Zero(3, 6);
         dpfc_dcalib.block(0, 0, 3, 3) = skew_x(p_FinCi - p_IinC);
-        dpfc_dcalib.block(0, 3, 3, 3) = Eigen::Matrix<double, 3, 3>::Identity();
+        dpfc_dcalib.block(0, 3, 3, 3) = Eigen::Matrix<filter::Scalar, 3, 3>::Identity();
 
         // Chainrule it and add it to the big jacobian
         H_x.block(2 * c, map_hx[calibration], 2, calibration->size()).noalias() += dz_dpfc * dpfc_dcalib;
@@ -423,7 +436,7 @@ void UpdaterHelper::get_feature_jacobian_full(std::shared_ptr<State> state, Upda
   }
 }
 
-void UpdaterHelper::nullspace_project_inplace(Eigen::MatrixXd &H_f, Eigen::MatrixXd &H_x, Eigen::VectorXd &res) {
+void UpdaterHelper::nullspace_project_inplace(filter::MatrixX &H_f, filter::MatrixX &H_x, filter::VectorX &res) {
 
   // Apply the left nullspace of H_f to all variables
   // Based on "Matrix Computations 4th Edition by Golub and Van Loan"
@@ -453,12 +466,24 @@ void UpdaterHelper::nullspace_project_inplace(Eigen::MatrixXd &H_f, Eigen::Matri
   assert(H_x.rows() == res.rows());
 }
 
-void UpdaterHelper::measurement_compress_inplace(Eigen::MatrixXd &H_x, Eigen::VectorXd &res) {
+void UpdaterHelper::measurement_compress_inplace(filter::MatrixX &H_x, filter::VectorX &res) {
 
   // Return if H_x is a fat matrix (there is no need to compress in this case)
   if (H_x.rows() <= H_x.cols())
     return;
 
+#ifdef OPENVINS_TIDESENSE
+  const char *compression = std::getenv("OPENVINS_COMPRESS");
+  if (compression && std::strcmp(compression, "householder") == 0) {
+    Eigen::HouseholderQR<filter::MatrixX> qr(H_x);
+    const int r = std::min(H_x.rows(), H_x.cols());
+    res = (qr.householderQ().transpose() * res).eval();
+    H_x = qr.matrixQR().topRows(r).triangularView<Eigen::Upper>();
+    res.conservativeResize(r);
+    return;
+  }
+
+#endif
   // Do measurement compression through givens rotations
   // Based on "Matrix Computations 4th Edition by Golub and Van Loan"
   // See page 252, Algorithm 5.2.4 for how these two loops work

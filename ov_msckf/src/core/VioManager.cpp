@@ -19,6 +19,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#ifdef OPENVINS_FP32_BACKEND
+#include "msckf-policy.h"
+#endif
 #include "VioManager.h"
 
 #include "feat/Feature.h"
@@ -279,6 +282,13 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
 
   // Perform our feature tracking!
   trackFEATS->feed_new_camera(message);
+#ifdef OPENVINS_FP32_BACKEND
+  nano_ekf::CameraFrame diagnostic(state, message.timestamp);
+  if (nano_ekf::options().csv.is_open()) {
+    for (const auto &ids : trackFEATS->get_last_ids())
+      nano_ekf::frame.tracked += ids.second.size();
+  }
+#endif
 
   // If the aruco tracker is available, the also pass to it
   // NOTE: binocular tracking for aruco doesn't make sense as we by default have the ids
@@ -294,7 +304,13 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
   if (is_initialized_vio && updaterZUPT != nullptr && (!params.zupt_only_at_beginning || !has_moved_since_zupt)) {
     // If the same state time, use the previous timestep decision
     if (state->_timestamp != message.timestamp) {
+#ifdef OPENVINS_FP32_BACKEND
+      nano_ekf::frame.zupt = true;
+#endif
       did_zupt_update = updaterZUPT->try_update(state, message.timestamp);
+#ifdef OPENVINS_FP32_BACKEND
+      nano_ekf::frame.zupt = false;
+#endif
     }
     if (did_zupt_update) {
       assert(state->_timestamp == message.timestamp);
@@ -522,7 +538,14 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // NOTE: this should only really be used if you want to track a lot of features, or have limited computational resources
   if ((int)featsup_MSCKF.size() > state->_options.max_msckf_in_update)
     featsup_MSCKF.erase(featsup_MSCKF.begin(), featsup_MSCKF.end() - state->_options.max_msckf_in_update);
+#ifdef OPENVINS_FP32_BACKEND
+  nano_ekf::frame.msckf = true;
+  nano_ekf::frame.visual.candidates = featsup_MSCKF.size();
+#endif
   updaterMSCKF->update(state, featsup_MSCKF);
+#ifdef OPENVINS_FP32_BACKEND
+  nano_ekf::frame.msckf = false;
+#endif
   propagator->invalidate_cache();
   rT4 = boost::posix_time::microsec_clock::local_time();
 
@@ -555,7 +578,9 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   if (message.sensor_ids.at(0) == 0) {
 
     // Re-triangulate features
+#if !defined(OPENVINS_DISABLE_ACTIVE_RETRIANGULATION)
     retriangulate_active_tracks(message);
+#endif
 
     // Clear the MSCKF features only on the base camera
     // Thus we should be able to visualize the other unique camera stream

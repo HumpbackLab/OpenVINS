@@ -22,6 +22,7 @@
 #ifndef OV_MSCKF_UPDATER_ZEROVELOCITY_H
 #define OV_MSCKF_UPDATER_ZEROVELOCITY_H
 
+#include "state/FilterTypes.h"
 #include <memory>
 
 #include "utils/sensor_data.h"
@@ -128,7 +129,7 @@ protected:
   std::shared_ptr<Propagator> _prop;
 
   /// Gravity vector
-  Eigen::Vector3d _gravity;
+  filter::Vector3 _gravity;
 
   /// Max velocity (m/s) that we should consider a zupt with
   double _zupt_max_velocity = 1.0;

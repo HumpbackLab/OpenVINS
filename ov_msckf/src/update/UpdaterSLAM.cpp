@@ -19,6 +19,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "state/FilterTypes.h"
 #include "UpdaterSLAM.h"
 
 #include "UpdaterHelper.h"
@@ -106,11 +107,17 @@ void UpdaterSLAM::delayed_init(std::shared_ptr<State> state, std::vector<std::sh
     for (const auto &clone_imu : state->_clones_IMU) {
 
       // Get current camera pose
-      Eigen::Matrix<double, 3, 3> R_GtoCi = clone_calib.second->Rot() * clone_imu.second->Rot();
-      Eigen::Matrix<double, 3, 1> p_CioinG = clone_imu.second->pos() - R_GtoCi.transpose() * clone_calib.second->pos();
+      Eigen::Matrix<filter::Scalar, 3, 3> R_GtoCi = clone_calib.second->Rot() * clone_imu.second->Rot();
+      Eigen::Matrix<filter::Scalar, 3, 1> p_CioinG = clone_imu.second->pos() - R_GtoCi.transpose() * clone_calib.second->pos();
 
       // Append to our map
+#ifdef OPENVINS_FP32_BACKEND
+      const Eigen::Matrix3d R_GtoCi_fp64 = R_GtoCi.cast<double>();
+      const Eigen::Vector3d p_CioinG_fp64 = p_CioinG.cast<double>();
+      clones_cami.insert({clone_imu.first, FeatureInitializer::ClonePose(R_GtoCi_fp64, p_CioinG_fp64)});
+#else
       clones_cami.insert({clone_imu.first, FeatureInitializer::ClonePose(R_GtoCi, p_CioinG)});
+#endif
     }
 
     // Append to our map
@@ -176,9 +183,9 @@ void UpdaterSLAM::delayed_init(std::shared_ptr<State> state, std::vector<std::sh
     }
 
     // Our return values (feature jacobian, state jacobian, residual, and order of state jacobian)
-    Eigen::MatrixXd H_f;
-    Eigen::MatrixXd H_x;
-    Eigen::VectorXd res;
+    filter::MatrixX H_f;
+    filter::MatrixX H_x;
+    filter::VectorX res;
     std::vector<std::shared_ptr<Type>> Hx_order;
 
     // Get the Jacobian for this feature
@@ -190,7 +197,7 @@ void UpdaterSLAM::delayed_init(std::shared_ptr<State> state, std::vector<std::sh
     if (feat_rep == LandmarkRepresentation::Representation::ANCHORED_INVERSE_DEPTH_SINGLE) {
 
       // Append the Jacobian in respect to the depth of the feature
-      Eigen::MatrixXd H_xf = H_x;
+      filter::MatrixX H_xf = H_x;
       H_xf.conservativeResize(H_x.rows(), H_x.cols() + 1);
       H_xf.block(0, H_x.cols(), H_x.rows(), 1) = H_f.block(0, H_f.cols() - 1, H_f.rows(), 1);
       H_f.conservativeResize(H_f.rows(), H_f.cols() - 1);
@@ -225,7 +232,7 @@ void UpdaterSLAM::delayed_init(std::shared_ptr<State> state, std::vector<std::sh
     // Measurement noise matrix
     double sigma_pix_sq =
         ((int)feat.featid < state->_options.max_aruco_features) ? _options_aruco.sigma_pix_sq : _options_slam.sigma_pix_sq;
-    Eigen::MatrixXd R = sigma_pix_sq * Eigen::MatrixXd::Identity(res.rows(), res.rows());
+    filter::MatrixX R = sigma_pix_sq * filter::MatrixX::Identity(res.rows(), res.rows());
 
     // Try to initialize, delete new pointer if we failed
     double chi2_multipler =
@@ -309,9 +316,9 @@ void UpdaterSLAM::update(std::shared_ptr<State> state, std::vector<std::shared_p
   size_t max_hx_size = state->max_covariance_size();
 
   // Large Jacobian, residual, and measurement noise of *all* features for this update
-  Eigen::VectorXd res_big = Eigen::VectorXd::Zero(max_meas_size);
-  Eigen::MatrixXd Hx_big = Eigen::MatrixXd::Zero(max_meas_size, max_hx_size);
-  Eigen::MatrixXd R_big = Eigen::MatrixXd::Identity(max_meas_size, max_meas_size);
+  filter::VectorX res_big = filter::VectorX::Zero(max_meas_size);
+  filter::MatrixX Hx_big = filter::MatrixX::Zero(max_meas_size, max_hx_size);
+  filter::MatrixX R_big = filter::MatrixX::Identity(max_meas_size, max_meas_size);
   std::unordered_map<std::shared_ptr<Type>, size_t> Hx_mapping;
   std::vector<std::shared_ptr<Type>> Hx_order_big;
   size_t ct_jacob = 0;
@@ -353,16 +360,16 @@ void UpdaterSLAM::update(std::shared_ptr<State> state, std::vector<std::shared_p
     }
 
     // Our return values (feature jacobian, state jacobian, residual, and order of state jacobian)
-    Eigen::MatrixXd H_f;
-    Eigen::MatrixXd H_x;
-    Eigen::VectorXd res;
+    filter::MatrixX H_f;
+    filter::MatrixX H_x;
+    filter::VectorX res;
     std::vector<std::shared_ptr<Type>> Hx_order;
 
     // Get the Jacobian for this feature
     UpdaterHelper::get_feature_jacobian_full(state, feat, H_f, H_x, res, Hx_order);
 
     // Place Jacobians in one big Jacobian, since the landmark is already in our state vector
-    Eigen::MatrixXd H_xf = H_x;
+    filter::MatrixX H_xf = H_x;
     if (landmark->_feat_representation == LandmarkRepresentation::Representation::ANCHORED_INVERSE_DEPTH_SINGLE) {
 
       // Append the Jacobian in respect to the depth of the feature
@@ -387,11 +394,11 @@ void UpdaterSLAM::update(std::shared_ptr<State> state, std::vector<std::shared_p
     Hxf_order.push_back(landmark);
 
     // Chi2 distance check
-    Eigen::MatrixXd P_marg = StateHelper::get_marginal_covariance(state, Hxf_order);
-    Eigen::MatrixXd S = H_xf * P_marg * H_xf.transpose();
+    filter::MatrixX P_marg = StateHelper::get_marginal_covariance(state, Hxf_order);
+    filter::MatrixX S = H_xf * P_marg * H_xf.transpose();
     double sigma_pix_sq =
         ((int)feat.featid < state->_options.max_aruco_features) ? _options_aruco.sigma_pix_sq : _options_slam.sigma_pix_sq;
-    S.diagonal() += sigma_pix_sq * Eigen::VectorXd::Ones(S.rows());
+    S.diagonal() += sigma_pix_sq * filter::VectorX::Ones(S.rows());
     double chi2 = res.dot(S.llt().solve(res));
 
     // Get our threshold (we precompute up to 500 but handle the case that it is more)
@@ -519,8 +526,8 @@ void UpdaterSLAM::perform_anchor_change(std::shared_ptr<State> state, std::share
   old_feat.p_FinA_fej = landmark->get_xyz(true);
 
   // Get Jacobians of p_FinG wrt old representation
-  Eigen::MatrixXd H_f_old;
-  std::vector<Eigen::MatrixXd> H_x_old;
+  filter::MatrixX H_f_old;
+  std::vector<filter::MatrixX> H_x_old;
   std::vector<std::shared_ptr<Type>> x_order_old;
   UpdaterHelper::get_feature_jacobian_representation(state, old_feat, H_f_old, H_x_old, x_order_old);
 
@@ -535,45 +542,45 @@ void UpdaterSLAM::perform_anchor_change(std::shared_ptr<State> state, std::share
   //==========================================================================
 
   // OLD: anchor camera position and orientation
-  Eigen::Matrix<double, 3, 3> R_GtoIOLD = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->Rot();
-  Eigen::Matrix<double, 3, 3> R_GtoOLD = state->_calib_IMUtoCAM.at(old_feat.anchor_cam_id)->Rot() * R_GtoIOLD;
-  Eigen::Matrix<double, 3, 1> p_OLDinG = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->pos() -
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoIOLD = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->Rot();
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoOLD = state->_calib_IMUtoCAM.at(old_feat.anchor_cam_id)->Rot() * R_GtoIOLD;
+  Eigen::Matrix<filter::Scalar, 3, 1> p_OLDinG = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->pos() -
                                          R_GtoOLD.transpose() * state->_calib_IMUtoCAM.at(old_feat.anchor_cam_id)->pos();
 
   // NEW: anchor camera position and orientation
-  Eigen::Matrix<double, 3, 3> R_GtoINEW = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->Rot();
-  Eigen::Matrix<double, 3, 3> R_GtoNEW = state->_calib_IMUtoCAM.at(new_feat.anchor_cam_id)->Rot() * R_GtoINEW;
-  Eigen::Matrix<double, 3, 1> p_NEWinG = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->pos() -
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoINEW = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->Rot();
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoNEW = state->_calib_IMUtoCAM.at(new_feat.anchor_cam_id)->Rot() * R_GtoINEW;
+  Eigen::Matrix<filter::Scalar, 3, 1> p_NEWinG = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->pos() -
                                          R_GtoNEW.transpose() * state->_calib_IMUtoCAM.at(new_feat.anchor_cam_id)->pos();
 
   // Calculate transform between the old anchor and new one
-  Eigen::Matrix<double, 3, 3> R_OLDtoNEW = R_GtoNEW * R_GtoOLD.transpose();
-  Eigen::Matrix<double, 3, 1> p_OLDinNEW = R_GtoNEW * (p_OLDinG - p_NEWinG);
+  Eigen::Matrix<filter::Scalar, 3, 3> R_OLDtoNEW = R_GtoNEW * R_GtoOLD.transpose();
+  Eigen::Matrix<filter::Scalar, 3, 1> p_OLDinNEW = R_GtoNEW * (p_OLDinG - p_NEWinG);
   new_feat.p_FinA = R_OLDtoNEW * landmark->get_xyz(false) + p_OLDinNEW;
 
   //==========================================================================
   //==========================================================================
 
   // OLD: anchor camera position and orientation
-  Eigen::Matrix<double, 3, 3> R_GtoIOLD_fej = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->Rot_fej();
-  Eigen::Matrix<double, 3, 3> R_GtoOLD_fej = state->_calib_IMUtoCAM.at(old_feat.anchor_cam_id)->Rot() * R_GtoIOLD_fej;
-  Eigen::Matrix<double, 3, 1> p_OLDinG_fej = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->pos_fej() -
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoIOLD_fej = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->Rot_fej();
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoOLD_fej = state->_calib_IMUtoCAM.at(old_feat.anchor_cam_id)->Rot() * R_GtoIOLD_fej;
+  Eigen::Matrix<filter::Scalar, 3, 1> p_OLDinG_fej = state->_clones_IMU.at(old_feat.anchor_clone_timestamp)->pos_fej() -
                                              R_GtoOLD_fej.transpose() * state->_calib_IMUtoCAM.at(old_feat.anchor_cam_id)->pos();
 
   // NEW: anchor camera position and orientation
-  Eigen::Matrix<double, 3, 3> R_GtoINEW_fej = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->Rot_fej();
-  Eigen::Matrix<double, 3, 3> R_GtoNEW_fej = state->_calib_IMUtoCAM.at(new_feat.anchor_cam_id)->Rot() * R_GtoINEW_fej;
-  Eigen::Matrix<double, 3, 1> p_NEWinG_fej = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->pos_fej() -
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoINEW_fej = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->Rot_fej();
+  Eigen::Matrix<filter::Scalar, 3, 3> R_GtoNEW_fej = state->_calib_IMUtoCAM.at(new_feat.anchor_cam_id)->Rot() * R_GtoINEW_fej;
+  Eigen::Matrix<filter::Scalar, 3, 1> p_NEWinG_fej = state->_clones_IMU.at(new_feat.anchor_clone_timestamp)->pos_fej() -
                                              R_GtoNEW_fej.transpose() * state->_calib_IMUtoCAM.at(new_feat.anchor_cam_id)->pos();
 
   // Calculate transform between the old anchor and new one
-  Eigen::Matrix<double, 3, 3> R_OLDtoNEW_fej = R_GtoNEW_fej * R_GtoOLD_fej.transpose();
-  Eigen::Matrix<double, 3, 1> p_OLDinNEW_fej = R_GtoNEW_fej * (p_OLDinG_fej - p_NEWinG_fej);
+  Eigen::Matrix<filter::Scalar, 3, 3> R_OLDtoNEW_fej = R_GtoNEW_fej * R_GtoOLD_fej.transpose();
+  Eigen::Matrix<filter::Scalar, 3, 1> p_OLDinNEW_fej = R_GtoNEW_fej * (p_OLDinG_fej - p_NEWinG_fej);
   new_feat.p_FinA_fej = R_OLDtoNEW_fej * landmark->get_xyz(true) + p_OLDinNEW_fej;
 
   // Get Jacobians of p_FinG wrt new representation
-  Eigen::MatrixXd H_f_new;
-  std::vector<Eigen::MatrixXd> H_x_new;
+  filter::MatrixX H_f_new;
+  std::vector<filter::MatrixX> H_x_new;
   std::vector<std::shared_ptr<Type>> x_order_new;
   UpdaterHelper::get_feature_jacobian_representation(state, new_feat, H_f_new, H_x_new, x_order_new);
 
@@ -608,16 +615,16 @@ void UpdaterSLAM::perform_anchor_change(std::shared_ptr<State> state, std::share
 
   // Anchor change Jacobian
   int phisize = (new_feat.feat_representation != LandmarkRepresentation::Representation::ANCHORED_INVERSE_DEPTH_SINGLE) ? 3 : 1;
-  Eigen::MatrixXd Phi = Eigen::MatrixXd::Zero(phisize, current_it);
-  Eigen::MatrixXd Q = Eigen::MatrixXd::Zero(phisize, phisize);
+  filter::MatrixX Phi = filter::MatrixX::Zero(phisize, current_it);
+  filter::MatrixX Q = filter::MatrixX::Zero(phisize, phisize);
 
   // Inverse of our new representation
   // pf_new_error = Hfnew^{-1}*(Hfold*pf_olderror+Hxold*x_olderror-Hxnew*x_newerror)
-  Eigen::MatrixXd H_f_new_inv;
+  filter::MatrixX H_f_new_inv;
   if (phisize == 1) {
     H_f_new_inv = 1.0 / H_f_new.squaredNorm() * H_f_new.transpose();
   } else {
-    H_f_new_inv = H_f_new.colPivHouseholderQr().solve(Eigen::Matrix<double, 3, 3>::Identity());
+    H_f_new_inv = H_f_new.colPivHouseholderQr().solve(Eigen::Matrix<filter::Scalar, 3, 3>::Identity());
   }
 
   // Place Jacobians for old anchor

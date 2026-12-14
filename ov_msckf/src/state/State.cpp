@@ -19,6 +19,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "state/FilterTypes.h"
 #include "State.h"
 
 using namespace ov_core;
@@ -44,7 +45,7 @@ State::State(StateOptions &options) {
   _calib_imu_da = std::make_shared<Vec>(6);
   if (options.imu_model == StateOptions::ImuModel::KALIBR) {
     // lower triangular of the matrix (column-wise)
-    Eigen::Matrix<double, 6, 1> _imu_default = Eigen::Matrix<double, 6, 1>::Zero();
+    Eigen::Matrix<filter::Scalar, 6, 1> _imu_default = Eigen::Matrix<filter::Scalar, 6, 1>::Zero();
     _imu_default << 1.0, 0.0, 0.0, 1.0, 0.0, 1.0;
     _calib_imu_dw->set_value(_imu_default);
     _calib_imu_dw->set_fej(_imu_default);
@@ -52,7 +53,7 @@ State::State(StateOptions &options) {
     _calib_imu_da->set_fej(_imu_default);
   } else {
     // upper triangular of the matrix (column-wise)
-    Eigen::Matrix<double, 6, 1> _imu_default = Eigen::Matrix<double, 6, 1>::Zero();
+    Eigen::Matrix<filter::Scalar, 6, 1> _imu_default = Eigen::Matrix<filter::Scalar, 6, 1>::Zero();
     _imu_default << 1.0, 0.0, 0.0, 1.0, 0.0, 1.0;
     _calib_imu_dw->set_value(_imu_default);
     _calib_imu_dw->set_fej(_imu_default);
@@ -131,19 +132,19 @@ State::State(StateOptions &options) {
   }
 
   // Finally initialize our covariance to small value
-  _Cov = std::pow(1e-3, 2) * Eigen::MatrixXd::Identity(current_id, current_id);
+  _Cov = std::pow(1e-3, 2) * filter::MatrixX::Identity(current_id, current_id);
 
   // Finally, set some of our priors for our calibration parameters
   if (_options.do_calib_imu_intrinsics) {
-    _Cov.block(_calib_imu_dw->id(), _calib_imu_dw->id(), 6, 6) = std::pow(0.005, 2) * Eigen::Matrix<double, 6, 6>::Identity();
-    _Cov.block(_calib_imu_da->id(), _calib_imu_da->id(), 6, 6) = std::pow(0.008, 2) * Eigen::Matrix<double, 6, 6>::Identity();
+    _Cov.block(_calib_imu_dw->id(), _calib_imu_dw->id(), 6, 6) = std::pow(0.005, 2) * Eigen::Matrix<filter::Scalar, 6, 6>::Identity();
+    _Cov.block(_calib_imu_da->id(), _calib_imu_da->id(), 6, 6) = std::pow(0.008, 2) * Eigen::Matrix<filter::Scalar, 6, 6>::Identity();
     if (_options.do_calib_imu_g_sensitivity) {
-      _Cov.block(_calib_imu_tg->id(), _calib_imu_tg->id(), 9, 9) = std::pow(0.005, 2) * Eigen::Matrix<double, 9, 9>::Identity();
+      _Cov.block(_calib_imu_tg->id(), _calib_imu_tg->id(), 9, 9) = std::pow(0.005, 2) * Eigen::Matrix<filter::Scalar, 9, 9>::Identity();
     }
     if (_options.imu_model == StateOptions::ImuModel::KALIBR) {
-      _Cov.block(_calib_imu_GYROtoIMU->id(), _calib_imu_GYROtoIMU->id(), 3, 3) = std::pow(0.005, 2) * Eigen::Matrix3d::Identity();
+      _Cov.block(_calib_imu_GYROtoIMU->id(), _calib_imu_GYROtoIMU->id(), 3, 3) = std::pow(0.005, 2) * filter::Matrix3::Identity();
     } else {
-      _Cov.block(_calib_imu_ACCtoIMU->id(), _calib_imu_ACCtoIMU->id(), 3, 3) = std::pow(0.005, 2) * Eigen::Matrix3d::Identity();
+      _Cov.block(_calib_imu_ACCtoIMU->id(), _calib_imu_ACCtoIMU->id(), 3, 3) = std::pow(0.005, 2) * filter::Matrix3::Identity();
     }
   }
   if (_options.do_calib_camera_timeoffset) {
@@ -151,16 +152,16 @@ State::State(StateOptions &options) {
   }
   if (_options.do_calib_camera_pose) {
     for (int i = 0; i < _options.num_cameras; i++) {
-      _Cov.block(_calib_IMUtoCAM.at(i)->id(), _calib_IMUtoCAM.at(i)->id(), 3, 3) = std::pow(0.005, 2) * Eigen::MatrixXd::Identity(3, 3);
+      _Cov.block(_calib_IMUtoCAM.at(i)->id(), _calib_IMUtoCAM.at(i)->id(), 3, 3) = std::pow(0.005, 2) * filter::MatrixX::Identity(3, 3);
       _Cov.block(_calib_IMUtoCAM.at(i)->id() + 3, _calib_IMUtoCAM.at(i)->id() + 3, 3, 3) =
-          std::pow(0.015, 2) * Eigen::MatrixXd::Identity(3, 3);
+          std::pow(0.015, 2) * filter::MatrixX::Identity(3, 3);
     }
   }
   if (_options.do_calib_camera_intrinsics) {
     for (int i = 0; i < _options.num_cameras; i++) {
-      _Cov.block(_cam_intrinsics.at(i)->id(), _cam_intrinsics.at(i)->id(), 4, 4) = std::pow(1.0, 2) * Eigen::MatrixXd::Identity(4, 4);
+      _Cov.block(_cam_intrinsics.at(i)->id(), _cam_intrinsics.at(i)->id(), 4, 4) = std::pow(1.0, 2) * filter::MatrixX::Identity(4, 4);
       _Cov.block(_cam_intrinsics.at(i)->id() + 4, _cam_intrinsics.at(i)->id() + 4, 4, 4) =
-          std::pow(0.005, 2) * Eigen::MatrixXd::Identity(4, 4);
+          std::pow(0.005, 2) * filter::MatrixX::Identity(4, 4);
     }
   }
 }
