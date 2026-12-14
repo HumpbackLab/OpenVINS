@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef TIDESENSE_OPENVINS_NPU_GAUSSIAN_WIRE_H
+#define TIDESENSE_OPENVINS_NPU_GAUSSIAN_WIRE_H
+
+/* The socket carries one padded grayscale image followed by one blurred image. */
+enum {
+    NPU_GAUSSIAN_WIDTH = 640,
+    NPU_GAUSSIAN_HEIGHT = 480,
+    NPU_GAUSSIAN_PADDING = 3,
+    NPU_GAUSSIAN_INPUT_WIDTH = NPU_GAUSSIAN_WIDTH + 2 * NPU_GAUSSIAN_PADDING,
+    NPU_GAUSSIAN_INPUT_HEIGHT = NPU_GAUSSIAN_HEIGHT + 2 * NPU_GAUSSIAN_PADDING,
+};
+
+#endif

@@ -8,3 +8,10 @@ doxgen_generated
 *.swo
 doc
 .vscode
+
+# TideSense cross builds
+/build*/
+/out/
+/deps/
+__pycache__/
+*.pyc
