@@ -19,6 +19,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#ifdef OPENVINS_NPU_GAUSSIAN
+#include "npu-gaussian.h"
+#endif
 #include "TrackDescriptor.h"
 
 #include <opencv2/features2d.hpp>
@@ -364,7 +367,11 @@ void TrackDescriptor::perform_detection_monocular(const cv::Mat &img0, const cv:
 
   // For all new points, extract their descriptors
   cv::Mat desc0_ext;
+#ifdef OPENVINS_NPU_GAUSSIAN
+  tidesense_gaussian::compute(*orb0, img0, pts0_ext, desc0_ext);
+#else
   this->orb0->compute(img0, pts0_ext, desc0_ext);
+#endif
 
   // Create a 2D occupancy grid for this current image
   // Note that we scale this down, so that each grid point is equal to a set of pixels
@@ -480,6 +487,11 @@ void TrackDescriptor::perform_detection_stereo(const cv::Mat &img0, const cv::Ma
 void TrackDescriptor::robust_match(const std::vector<cv::KeyPoint> &pts0, const std::vector<cv::KeyPoint> &pts1, const cv::Mat &desc0,
                                    const cv::Mat &desc1, size_t id0, size_t id1, std::vector<cv::DMatch> &matches) {
 
+#ifdef OPENVINS_TIDESENSE
+  if (desc0.empty() || desc1.empty())
+    return;
+
+#endif
   // Our 1to2 and 2to1 match vectors
   std::vector<std::vector<cv::DMatch>> matches0to1, matches1to0;
 
@@ -523,12 +535,20 @@ void TrackDescriptor::robust_match(const std::vector<cv::KeyPoint> &pts0, const 
   double max_focallength_img0 = std::max(camera_calib.at(id0)->get_K()(0, 0), camera_calib.at(id0)->get_K()(1, 1));
   double max_focallength_img1 = std::max(camera_calib.at(id1)->get_K()(0, 0), camera_calib.at(id1)->get_K()(1, 1));
   double max_focallength = std::max(max_focallength_img0, max_focallength_img1);
+#ifdef OPENVINS_TIDESENSE
+  cv::findFundamentalMat(pts0_n, pts1_n, cv::USAC_FAST, 1 / max_focallength, 0.999, 1000, mask_rsc);
+#else
   cv::findFundamentalMat(pts0_n, pts1_n, cv::FM_RANSAC, 1 / max_focallength, 0.999, mask_rsc);
+#endif
 
   // Loop through all good matches, and only append ones that have passed RANSAC
   for (size_t i = 0; i < matches_good.size(); i++) {
     // Skip if bad ransac id
+#ifdef OPENVINS_TIDESENSE
+    if (i >= mask_rsc.size() || mask_rsc[i] != 1)
+#else
     if (mask_rsc[i] != 1)
+#endif
       continue;
     // Else, lets append this match to the return array!
     matches.push_back(matches_good.at(i));
