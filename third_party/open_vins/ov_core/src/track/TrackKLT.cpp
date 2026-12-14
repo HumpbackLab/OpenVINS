@@ -1,3 +1,6 @@
+#include "gyro-flow.h"
+#include "gyro-ransac.h"
+#include "ive-frontend.h"
 /*
  * OpenVINS: An Open Platform for Visual-Inertial Research
  * Copyright (C) 2018-2023 Patrick Geneva
@@ -71,7 +74,7 @@ void TrackKLT::feed_new_camera(const CameraData &message) {
     profile.next(replay_profile::Pyramid);
     // Extract image pyramid
     std::vector<cv::Mat> imgpyr;
-    cv::buildOpticalFlowPyramid(img, imgpyr, win_size, pyr_levels);
+    tidesense_ive::pyramid(img, imgpyr, win_size, pyr_levels);
 
     // Save!
     img_curr[cam_id] = img;
@@ -106,6 +109,10 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
   cv::Mat img = img_curr.at(cam_id);
   std::vector<cv::Mat> imgpyr = img_pyramid_curr.at(cam_id);
   cv::Mat mask = message.masks.at(msg_id);
+  // Nano has a single synchronous camera stream. Advance even on first-frame and reset paths.
+  static thread_local double last_image = -1;
+  const double previous = std::exchange(last_image, message.timestamp);
+  const bool keep_origin = tidesense_openvins::flow_prior.turning() && previous > 0 && previous < message.timestamp;
   rT2 = boost::posix_time::microsec_clock::local_time();
 
   // If we didn't have any successful tracks last time, just extract this time
@@ -128,6 +135,8 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
   // First we should make that the last images have enough features so we can do KLT
   // This will "top-off" our number of tracks so always have a constant number
   replay_profile::Chain profile(replay_profile::Detection);
+  // New IDs are allocated on the previous image, before temporal matching.
+  const size_t last_existing_id = currid.load();
   int pts_before_detect = (int)pts_last[cam_id].size();
   auto pts_left_old = pts_last[cam_id];
   auto ids_left_old = ids_last[cam_id];
@@ -138,6 +147,7 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
   // Our return success masks, and predicted new features
   std::vector<uchar> mask_ll;
   std::vector<cv::KeyPoint> pts_left_new = pts_left_old;
+  tidesense_openvins::flow_prior.seed(*camera_calib.at(cam_id), pts_left_new, img.cols, img.rows);
 
   // Lets track temporally
   perform_matching(img_pyramid_last[cam_id], imgpyr, pts_left_old, pts_left_new, cam_id, cam_id, mask_ll);
@@ -173,6 +183,13 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
       continue;
     // If it is a good track, and also tracked from left to right
     if (mask_ll[i]) {
+      // Recover the first observation only after LK, RANSAC and image mask checks.
+      // Never reinsert a previous position of a track already consumed by the EKF.
+      if (keep_origin && ids_left_old[i] > last_existing_id) {
+        const auto &pt = pts_left_old[i].pt;
+        const auto n = camera_calib.at(cam_id)->undistort_cv(pt);
+        database->update_feature(ids_left_old[i], previous, cam_id, pt.x, pt.y, n.x, n.y);
+      }
       good_left.push_back(pts_left_new[i]);
       good_ids_left.push_back(ids_left_old[i]);
     }
@@ -497,7 +514,7 @@ void TrackKLT::perform_detection_monocular(const std::vector<cv::Mat> &img0pyr, 
     }
   }
   std::vector<cv::KeyPoint> pts0_ext;
-  Grider_GRID::perform_griding(img0pyr.at(0), mask0_updated, valid_locs, pts0_ext, num_features, grid_x, grid_y, threshold, true);
+  Grider_GRID::perform_griding(img0pyr.at(0), mask0_updated, valid_locs, pts0_ext, num_features, grid_x, grid_y, threshold, true, min_px_dist);
 
   // Now, reject features that are close a current feature
   std::vector<cv::KeyPoint> kpts0_new;
@@ -862,13 +879,18 @@ void TrackKLT::perform_matching(const std::vector<cv::Mat> &img0pyr, const std::
   std::vector<uchar> mask_klt;
   std::vector<float> error;
   cv::TermCriteria term_crit = cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 30, 0.01);
-  cv::calcOpticalFlowPyrLK(img0pyr, img1pyr, pts0, pts1, mask_klt, error, win_size, pyr_levels, term_crit, cv::OPTFLOW_USE_INITIAL_FLOW);
+  tidesense_ive::track(img0pyr, img1pyr, pts0, pts1, mask_klt, error, win_size, pyr_levels, term_crit, cv::OPTFLOW_USE_INITIAL_FLOW);
 
   profile.next(replay_profile::Normalize);
   // Normalize these points, so we can then do ransac
   // We don't want to do ransac on distorted image uvs since the mapping is nonlinear
+  // IVE can leave the gyro seed in a failed slot. Never fit a model to those predictions.
+  const bool valid_only = tidesense_openvins::flow_prior.valid;
+  std::vector<size_t> valid_indices;
   std::vector<cv::Point2f> pts0_n, pts1_n;
   for (size_t i = 0; i < pts0.size(); i++) {
+    if (valid_only && !mask_klt.at(i)) continue;
+    if (valid_only) valid_indices.push_back(i);
     pts0_n.push_back(camera_calib.at(id0)->undistort_cv(pts0.at(i)));
     pts1_n.push_back(camera_calib.at(id1)->undistort_cv(pts1.at(i)));
   }
@@ -879,7 +901,21 @@ void TrackKLT::perform_matching(const std::vector<cv::Mat> &img0pyr, const std::
   double max_focallength_img0 = std::max(camera_calib.at(id0)->get_K()(0, 0), camera_calib.at(id0)->get_K()(1, 1));
   double max_focallength_img1 = std::max(camera_calib.at(id1)->get_K()(0, 0), camera_calib.at(id1)->get_K()(1, 1));
   double max_focallength = std::max(max_focallength_img0, max_focallength_img1);
-  cv::findFundamentalMat(pts0_n, pts1_n, cv::FM_RANSAC, 2.0 / max_focallength, 0.999, mask_rsc);
+  const double gate = 2.0 / max_focallength;
+  const auto &prior = tidesense_openvins::flow_prior;
+  const bool guided = prior.turning() && tidesense_ive::enabled() &&
+      tidesense_openvins::rotation_ransac(pts0_n, pts1_n, prior.rotation, gate, mask_rsc);
+  if (!guided && pts0_n.size() >= 8)
+    cv::findFundamentalMat(pts0_n, pts1_n, cv::FM_RANSAC, gate, 0.999,
+                           prior.ransac_iterations, mask_rsc);
+  if (valid_only) {
+    std::vector<uchar> full(pts0.size(), 0);
+    if (mask_rsc.size() == valid_indices.size()) {
+      for (size_t i = 0; i < valid_indices.size(); ++i)
+        full[valid_indices[i]] = mask_rsc[i];
+    }
+    mask_rsc.swap(full);
+  }
   profile.next(replay_profile::TrackOther);
 
   // Loop through and record only ones that are valid

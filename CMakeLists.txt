@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(TideSenseOpenVINS LANGUAGES CXX)
+enable_testing()
+option(OPENVINS_FP32_BACKEND "Use the ARM FP32 backend with optional mixed covariance" ON)
+option(OPENVINS_LIVE "Build the Nano live process" OFF)
+option(OPENVINS_NPU "Build the optional NPU ORB replay executable" OFF)
+set(TIDE_CAM_DIR "" CACHE PATH "Path to tide_cam containing the CV610 IIO reader")
+add_subdirectory(benchmarks/openvins_replay)

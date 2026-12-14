@@ -1,3 +1,4 @@
+#include "msckf-policy.h"
 /*
  * OpenVINS: An Open Platform for Visual-Inertial Research
  * Copyright (C) 2018-2023 Patrick Geneva
@@ -147,6 +148,7 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
   }
   rT2 = boost::posix_time::microsec_clock::local_time();
   profile.next(replay_profile::System);
+  nano_ekf::frame.visual.triangulated = feature_vec.size();
 
   // Calculate the max possible measurement size
   size_t max_meas_size = 0;
@@ -241,6 +243,8 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
       continue;
     }
 
+    if (nano_ekf::options().guard || nano_ekf::options().huber || nano_ekf::options().csv.is_open())
+      nano_ekf::frame.visual.accept(**it2, clones_cam, _options.sigma_pix, H_x, res);
     // We are good!!! Append to our large H vector
     size_t ct_hx = 0;
     for (const auto &var : Hx_order) {

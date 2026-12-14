@@ -1,3 +1,6 @@
+#include "mixed-covariance.h"
+#include "replay-ros2.h"
+#include "replay-zupt.h"
 #include "euroc_dataset.h"
 #include "latency_stats.h"
 #include "output_silencer.h"
@@ -82,7 +85,7 @@ Options parse(int argc, char **argv) {
       if (profile == "mono") out.stereo = false;
       else if (profile == "stereo") out.stereo = true;
       else throw std::runtime_error("profile must be mono or stereo");
-    } else if (arg == "--samples") out.samples = integer(value(), "samples");
+    } else if (arg == "--samples") out.samples = integer(value(), "samples", true);
     else if (arg == "--warmup") out.warmup = integer(value(), "warmup", true);
     else if (arg == "--max-frames") out.max_frames = integer(value(), "max-frames", true);
     else if (arg == "--opencv-threads") out.opencv_threads = integer(value(), "opencv-threads", true);
@@ -97,6 +100,7 @@ Options parse(int argc, char **argv) {
       std::cout << "Usage: " << argv[0] << " --dataset DIR [--profile mono|stereo] [--samples N]\n"
                    "       [--warmup N] [--max-frames N] [--native-init (default)|--gt-init] [--trajectory FILE]\n"
                    "       [--stage-timing FILE] [--max-slam N]\n"
+                   "Use --samples 0 to replay the entire dataset.\n"
                    "Image decode is reported separately and excluded from VIO latency.\n";
       std::exit(0);
     } else throw std::runtime_error("unknown option: " + arg);
@@ -156,6 +160,14 @@ std::vector<StageTiming> loadStageTimings(const std::filesystem::path &path,
 }
 }
 
+static const char *backend_precision() {
+#ifdef OPENVINS_FP32_BACKEND
+  if (tidesense_openvins::mixed_covariance())
+    return "mixed";
+#endif
+  return OPENVINS_BACKEND_PRECISION;
+}
+
 int main(int argc, char **argv) try {
   const Options options = parse(argc, argv);
   const auto dataset = vio_replay::loadEuroc(options.dataset, options.stereo);
@@ -185,7 +197,18 @@ int main(int argc, char **argv) try {
     params.state_options.num_cameras = 1;
     params.camera_intrinsics.erase(1); params.camera_extrinsics.erase(1); params.masks.erase(1);
   }
-  ov_msckf::VioManager vio(params);
+  if (const auto tracker = std::getenv("OPENVINS_TRACKER")) {
+    const std::string name(tracker);
+    if (name != "lk" && name != "orb") throw std::runtime_error("OPENVINS_TRACKER must be lk or orb");
+    params.use_klt = name == "lk";
+  }
+  tidesense_openvins::ReplayVioManager vio(params);
+  tidesense_openvins::ReplayRos2 ros2;
+  std::unique_ptr<tidesense_openvins::StationaryUpdate> stationary;
+  if (const auto path = std::getenv("OPENVINS_STATIONARY_LOG")) {
+    if (options.stereo) throw std::runtime_error("Replay zero-velocity updates require mono input");
+    stationary.reset(new tidesense_openvins::StationaryUpdate(path));
+  }
   if (!options.native_init) {
     std::map<double, Eigen::Matrix<double, 17, 1>> gt;
     ov_core::DatasetReader::load_gt_file((dataset.mav0 / "state_groundtruth_estimate0/data.csv").string(), gt);
@@ -222,6 +245,7 @@ int main(int argc, char **argv) try {
       message.timestamp = sample.timestamp_ns * 1e-9;
       message.wm << sample.wx, sample.wy, sample.wz;
       message.am << sample.ax, sample.ay, sample.az;
+      if (stationary) stationary->feed(message);
       vio.feed_measurement_imu(message);
     });
     if (!imu_ready) throw std::runtime_error("IMU stream does not cover the current estimated camera boundary");
@@ -229,11 +253,17 @@ int main(int argc, char **argv) try {
     camera.timestamp = timestamp;
     camera.sensor_ids = options.stereo ? std::vector<int>{0, 1} : std::vector<int>{0};
     camera.images = options.stereo ? std::vector<cv::Mat>{left, right} : std::vector<cv::Mat>{left};
-    for (const auto &image : camera.images) camera.masks.emplace_back(image.rows, image.cols, CV_8UC1, cv::Scalar(0));
+    for (std::size_t i = 0; i < camera.images.size(); ++i) {
+      const auto &image = camera.images[i];
+      if (params.use_mask) camera.masks.push_back(params.masks.at(camera.sensor_ids[i]));
+      else camera.masks.emplace_back(image.rows, image.cols, CV_8UC1, cv::Scalar(0));
+    }
     vio.feed_measurement_camera(camera);
+    if (stationary) stationary->update(vio, frame.timestamp_ns, timestamp, imu_target);
     const std::clock_t cpu_end = std::clock();
     const auto end = Clock::now();
     ++processed;
+    ros2.submit(vio, frame.timestamp_ns, timestamp);
     if (trajectory && vio.initialized()) {
       const auto sample_state = vio.get_state();
       const auto q = sample_state->_imu->quat();
@@ -258,11 +288,11 @@ int main(int argc, char **argv) try {
       decode_ms.push_back(milliseconds(decode_start, decode_end));
       vio_ms.push_back(milliseconds(start, end));
       cpu_ms.push_back(1000.0 * static_cast<double>(cpu_end - cpu_start) / CLOCKS_PER_SEC);
-      if (vio_ms.size() >= static_cast<std::size_t>(options.samples)) break;
+      if (options.samples > 0 && vio_ms.size() >= static_cast<std::size_t>(options.samples)) break;
     }
   }
   if (vio_ms.empty()) throw std::runtime_error("no measured frames; dataset may be too short to initialize");
-  if (vio_ms.size() != static_cast<std::size_t>(options.samples))
+  if (options.samples > 0 && vio_ms.size() != static_cast<std::size_t>(options.samples))
     throw std::runtime_error("dataset ended before the requested sample count");
   if (!options.allow_uninitialized && !vio.initialized()) throw std::runtime_error("OpenVINS did not initialize");
   const auto state = vio.get_state();
@@ -309,7 +339,7 @@ int main(int argc, char **argv) try {
     std::cout << std::setprecision(9);
     std::cout << "{\"benchmark\":\"openvins-full-replay\",\"initialization\":\""
               << (options.native_init ? "native" : "ground_truth_diagnostic")
-              << "\",\"outlier_gate\":true,\"dynamic_imu_boundary\":true,\"backend_precision\":\"" OPENVINS_BACKEND_PRECISION
+              << "\",\"outlier_gate\":true,\"dynamic_imu_boundary\":true,\"backend_precision\":\"" << backend_precision()
               << "\",\"profile\":\"" << (options.stereo ? "stereo" : "mono")
               << "\",\"max_slam\":" << params.state_options.max_slam_features
               << ",\"chi2_tested\":" << ov_msckf::UpdaterMSCKF::replay_chi2_tested
@@ -337,7 +367,7 @@ int main(int argc, char **argv) try {
               << ",\"covariance_min_diagonal\":" << cov_min_diag
               << ",\"covariance_asymmetry_max\":" << cov_asym_max << "}\n";
   } else {
-    std::cout << "OpenVINS complete image+IMU replay\n  backend precision: " << OPENVINS_BACKEND_PRECISION
+    std::cout << "OpenVINS complete image+IMU replay\n  backend precision: " << backend_precision()
               << "\n  profile: " << (options.stereo ? "stereo" : "mono")
               << "\n  max SLAM features: " << params.state_options.max_slam_features
               << "\n  active-track re-triangulation: " << OPENVINS_ACTIVE_RETRIANGULATION

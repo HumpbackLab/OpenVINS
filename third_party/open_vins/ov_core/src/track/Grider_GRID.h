@@ -1,3 +1,4 @@
+#include "gyro-flow.h"
 /*
  * OpenVINS: An Open Platform for Visual-Inertial Research
  * Copyright (C) 2018-2023 Patrick Geneva
@@ -73,7 +74,8 @@ public:
    */
   static void perform_griding(const cv::Mat &img, const cv::Mat &mask, const std::vector<std::pair<int, int>> &valid_locs,
                               std::vector<cv::KeyPoint> &pts, int num_features, int grid_x, int grid_y, int threshold,
-                              bool nonmaxSuppression) {
+                              bool nonmaxSuppression, int spacing = 0) {
+    const bool fill = spacing > 0 && tidesense_openvins::flow_prior.turning();
 
     // Return if there is nothing to extract
     if (valid_locs.empty())
@@ -130,7 +132,10 @@ public:
                       // Append the "best" ones to our vector
                       // Note that we need to "correct" the point u,v since we extracted it in a ROI
                       // So we should append the location of that ROI in the image
-                      for (size_t i = 0; i < (size_t)num_features_grid && i < pts_new.size(); i++) {
+                      for (size_t i = 0; i < pts_new.size(); ++i) {
+                        // During rotation only usable, well-separated points count toward the quota.
+                        if ((fill ? collection.at(r).size() : i) >= (size_t)num_features_grid)
+                          break;
 
                         // Create keypoint
                         cv::KeyPoint pt_cor = pts_new.at(i);
@@ -145,6 +150,14 @@ public:
                         // NOTE: mask has max value of 255 (white) if it should be removed
                         if (mask.at<uint8_t>((int)pt_cor.pt.y, (int)pt_cor.pt.x) > 127)
                           continue;
+                        if (fill) {
+                          const auto &cell = collection.at(r);
+                          if (std::any_of(cell.begin(), cell.end(), [&](const cv::KeyPoint &other) {
+                                const auto d = pt_cor.pt - other.pt;
+                                return d.dot(d) < spacing * spacing;
+                              }))
+                            continue;
+                        }
                         collection.at(r).push_back(pt_cor);
                       }
                     }
@@ -163,6 +176,8 @@ public:
     cv::Size win_size = cv::Size(5, 5);
     cv::Size zero_zone = cv::Size(-1, -1);
     cv::TermCriteria term_crit = cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 20, 0.001);
+    if (fill)
+      term_crit = cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 5, 0.03);
 
     // Get vector of points
     std::vector<cv::Point2f> pts_refined;

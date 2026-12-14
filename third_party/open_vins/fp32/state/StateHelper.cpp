@@ -1,3 +1,5 @@
+#include "msckf-policy.h"
+#include "mixed-covariance.h"
 #include <cstdlib>
 #include <cstring>
 /*
@@ -69,6 +71,11 @@ void StateHelper::EKFPropagation(std::shared_ptr<State> state, const std::vector
   assert(size_order_NEW == Q.cols());
   assert(size_order_NEW == Q.rows());
 
+  if (tidesense_openvins::mixed_covariance()) {
+    tidesense_openvins::propagate_covariance(state->_Cov, order_OLD, Phi, Q, order_NEW.front()->id());
+    return;
+  }
+
   // Get the location in small phi for each measuring variable
   int current_it = 0;
   std::vector<int> Phi_id;
@@ -124,80 +131,93 @@ void StateHelper::EKFUpdate(std::shared_ptr<State> state, const std::vector<std:
   // Part of the Kalman Gain K = (P*H^T)*S^{-1} = M*S^{-1}
   assert(res.rows() == R.rows());
   assert(H.rows() == res.rows());
-  Eigen::MatrixXf M_a = Eigen::MatrixXf::Zero(state->_Cov.rows(), res.rows());
+  nano_ekf::Correction correction(state->_Cov);
+  Eigen::VectorXf dx;
+  if (tidesense_openvins::mixed_covariance()) {
+    dx = tidesense_openvins::update_covariance(state->_Cov, H_order, H, res, R);
+  } else {
+    Eigen::MatrixXf M_a = Eigen::MatrixXf::Zero(state->_Cov.rows(), res.rows());
 
-  // Get the location in small jacobian for each measuring variable
-  int current_it = 0;
-  std::vector<int> H_id;
-  for (const auto &meas_var : H_order) {
-    H_id.push_back(current_it);
-    current_it += meas_var->size();
-  }
-
-  //==========================================================
-  //==========================================================
-  // Optional packed product from the local backend-f32 experiment.
-  // Covariance precision and the original EKF checks remain unchanged.
-  const char *packed = std::getenv("OPENVINS_FP32_PACKED_MA");
-  if (packed && std::strcmp(packed, "1") == 0) {
-    Eigen::MatrixXf P_meas(state->_Cov.rows(), H.cols());
-    for (size_t i = 0; i < H_order.size(); ++i) {
-      P_meas.middleCols(H_id[i], H_order[i]->size()) =
-          state->_Cov.middleCols(H_order[i]->id(), H_order[i]->size());
+    // Get the location in small jacobian for each measuring variable
+    int current_it = 0;
+    std::vector<int> H_id;
+    for (const auto &meas_var : H_order) {
+      H_id.push_back(current_it);
+      current_it += meas_var->size();
     }
-    M_a.noalias() = P_meas * H.transpose();
-  } else
-  for (const auto &var : state->_variables) {
-    // Sum up effect of each subjacobian = K_i= \sum_m (P_im Hm^T)
-    Eigen::MatrixXf M_i = Eigen::MatrixXf::Zero(var->size(), res.rows());
-    for (size_t i = 0; i < H_order.size(); i++) {
-      std::shared_ptr<Type> meas_var = H_order[i];
-      M_i.noalias() += state->_Cov.block(var->id(), meas_var->id(), var->size(), meas_var->size()) *
-                       H.block(0, H_id[i], H.rows(), meas_var->size()).transpose();
+
+    //==========================================================
+    //==========================================================
+    // Optional packed product from the local backend-f32 experiment.
+    // Covariance precision and the original EKF checks remain unchanged.
+    const char *packed = std::getenv("OPENVINS_FP32_PACKED_MA");
+    if (packed && std::strcmp(packed, "1") == 0) {
+      Eigen::MatrixXf P_meas(state->_Cov.rows(), H.cols());
+      for (size_t i = 0; i < H_order.size(); ++i) {
+        P_meas.middleCols(H_id[i], H_order[i]->size()) =
+            state->_Cov.middleCols(H_order[i]->id(), H_order[i]->size());
+      }
+      M_a.noalias() = P_meas * H.transpose();
+    } else
+    for (const auto &var : state->_variables) {
+      // Sum up effect of each subjacobian = K_i= \sum_m (P_im Hm^T)
+      Eigen::MatrixXf M_i = Eigen::MatrixXf::Zero(var->size(), res.rows());
+      for (size_t i = 0; i < H_order.size(); i++) {
+        std::shared_ptr<Type> meas_var = H_order[i];
+        M_i.noalias() += state->_Cov.block(var->id(), meas_var->id(), var->size(), meas_var->size()) *
+                         H.block(0, H_id[i], H.rows(), meas_var->size()).transpose();
+      }
+      M_a.block(var->id(), 0, var->size(), res.rows()) = M_i;
     }
-    M_a.block(var->id(), 0, var->size(), res.rows()) = M_i;
-  }
 
-  //==========================================================
-  //==========================================================
-  // Get covariance of the involved terms
-  Eigen::MatrixXf P_small = StateHelper::get_marginal_covariance(state, H_order);
+    //==========================================================
+    //==========================================================
+    // Get covariance of the involved terms
+    Eigen::MatrixXf P_small = StateHelper::get_marginal_covariance(state, H_order);
 
-  // Residual covariance S = H*Cov*H' + R
-  Eigen::MatrixXf S(R.rows(), R.rows());
-  S.triangularView<Eigen::Upper>() = H * P_small * H.transpose();
-  S.triangularView<Eigen::Upper>() += R;
-  // Eigen::MatrixXf S = H * P_small * H.transpose() + R;
+    // Residual covariance S = H*Cov*H' + R
+    Eigen::MatrixXf S(R.rows(), R.rows());
+    S.triangularView<Eigen::Upper>() = H * P_small * H.transpose();
+    S.triangularView<Eigen::Upper>() += R;
+    // Eigen::MatrixXf S = H * P_small * H.transpose() + R;
 
-  // Invert our S (should we use a more stable method here??)
-  Eigen::MatrixXf Sinv = Eigen::MatrixXf::Identity(R.rows(), R.rows());
-  S.selfadjointView<Eigen::Upper>().llt().solveInPlace(Sinv);
-  Eigen::MatrixXf K = M_a * Sinv.selfadjointView<Eigen::Upper>();
-  // Eigen::MatrixXf K = M_a * S.inverse();
+    // Invert our S (should we use a more stable method here??)
+    Eigen::MatrixXf Sinv = Eigen::MatrixXf::Identity(R.rows(), R.rows());
+    S.selfadjointView<Eigen::Upper>().llt().solveInPlace(Sinv);
+    Eigen::MatrixXf K = M_a * Sinv.selfadjointView<Eigen::Upper>();
+    // Eigen::MatrixXf K = M_a * S.inverse();
 
-  // Update Covariance
-  state->_Cov.triangularView<Eigen::Upper>() -= K * M_a.transpose();
-  state->_Cov = state->_Cov.selfadjointView<Eigen::Upper>();
-  // Cov -= K * M_a.transpose();
-  // Cov = 0.5*(Cov+Cov.transpose());
+    // Update Covariance
+    state->_Cov.triangularView<Eigen::Upper>() -= K * M_a.transpose();
+    state->_Cov = state->_Cov.selfadjointView<Eigen::Upper>();
+    // Cov -= K * M_a.transpose();
+    // Cov = 0.5*(Cov+Cov.transpose());
 
-  // We should check if we are not positive semi-definitate (i.e. negative diagionals is not s.p.d)
-  Eigen::VectorXf diags = state->_Cov.diagonal();
-  bool found_neg = false;
-  for (int i = 0; i < diags.rows(); i++) {
-    if (diags(i) < 0.0) {
-      PRINT_WARNING(RED "StateHelper::EKFUpdate() - diagonal at %d is %.2f\n" RESET, i, diags(i));
-      found_neg = true;
+    // We should check if we are not positive semi-definitate (i.e. negative diagionals is not s.p.d)
+    Eigen::VectorXf diags = state->_Cov.diagonal();
+    bool found_neg = false;
+    for (int i = 0; i < diags.rows(); i++) {
+      if (diags(i) < 0.0) {
+        PRINT_WARNING(RED "StateHelper::EKFUpdate() - diagonal at %d is %.2f\n" RESET, i, diags(i));
+        found_neg = true;
+      }
     }
-  }
-  if (found_neg) {
-    std::exit(EXIT_FAILURE);
-  }
+    if (found_neg) {
+      std::exit(EXIT_FAILURE);
+    }
 
-  // Calculate our delta and update all our active states
-  Eigen::VectorXf dx = K * res;
+    // Calculate our delta and update all our active states
+    dx = K * res;
+  }
+  const nano_ekf::Estimate pre(state);
+  correction.adjust(state, state->_Cov, H_order, H, res, dx);
   for (size_t i = 0; i < state->_variables.size(); i++) {
     state->_variables.at(i)->update(dx.block(state->_variables.at(i)->id(), 0, state->_variables.at(i)->size(), 1));
+  }
+  if (nano_ekf::options().csv.is_open()) {
+    const char *kind = nano_ekf::frame.msckf ? "msckf" : nano_ekf::frame.zupt ? "zupt" : "other";
+    nano_ekf::write(kind, pre, nano_ekf::Estimate(state), correction.rows, correction.before,
+                    correction.after, correction.dp, correction.dv);
   }
 
   // If we are doing online intrinsic calibration we should update our camera objects
