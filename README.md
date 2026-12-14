@@ -44,7 +44,7 @@ export TIDE_CAM_DIR="$TIDESENSE_ROOT/tide_cam"
 nano/build.sh
 ```
 
-`nano/build.sh [输出目录]` 会自行编译回放和实时估计器。估计器用 glibc 静态链接。相机进程及 IVE 辅助进程用海思 musl，分别取用 SDK 的 `soc/include`、`soc/config/gcc`、`soc/libs/musl`、`examples/mpp/common/sdk_init` 和 `output/mpp/ko`。请确保工具链的 `arm-v01c02-linux-musleabi-gcc` 在 PATH 内。部署实时 VIO 需要 bundle 内的 live 目录。离线 IVE 回放还需复制同级的 ive 目录。
+`nano/build.sh [输出目录]` 会自行编译回放和实时估计器。估计器用 glibc 静态链接。相机进程及 IVE 辅助进程用海思 musl，分别取用 SDK 的 `soc/include`、`soc/config/gcc`、`soc/libs/musl`、`soc/drivers/mpp/cbb/isp`（tide_cam 的 I²C 适配）、`examples/mpp/common/sdk_init` 和 `output/mpp/ko`。请确保工具链的 `arm-v01c02-linux-musleabi-gcc` 在 PATH 内。部署实时 VIO 需要 bundle 内的 live 目录。离线 IVE 回放还需复制同级的 ive 目录。
 
 - 默认产物支持 FP32 和混合精度。FP64 对照用 `OPENVINS_PRECISION=fp64 nano/build.sh build/fp64`，运行时设置 `OPENVINS_BACKEND=fp64`。
 - 可选 NPU 回放用 `OPENVINS_NPU=ON nano/build.sh build/npu`，另生成 npu 目录。

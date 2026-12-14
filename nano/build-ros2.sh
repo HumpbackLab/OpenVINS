@@ -98,7 +98,13 @@ subprocess.run([cross + "strip", "--strip-unneeded", *sorted(seen)], check=True)
 
 resources = prefix / "share/ament_index"
 if resources.is_dir():
-    shutil.copytree(resources, out / "share/ament_index", dirs_exist_ok=True)
+    index = out / "share/ament_index"
+    shutil.copytree(resources, index, dirs_exist_ok=True)
+    # The deployed prefix is self-contained. Keep the markers, but do not
+    # advertise host build directories or host ROS underlays on the Nano.
+    for marker in (index / "resource_index/parent_prefix_path").glob("*"):
+        if marker.is_file():
+            marker.write_bytes(b"")
 for source in sources.rglob("*"):
     if source.is_file() and source.name.lower().startswith(("license", "copying", "notice")):
         target = out / "licenses" / source.relative_to(sources)
