@@ -3,18 +3,18 @@
 set -eo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$here/.." && pwd)
-sophpi=$(realpath "${1:-${TIDESENSE_ROOT:?Pass the TideSense checkout as argument 1 or set TIDESENSE_ROOT}}")
+tidesense=$(realpath "${1:-${TIDESENSE_SDK:?Pass the TideSense checkout as argument 1 or set TIDESENSE_SDK}}")
 out=$(realpath -m "${2:-$root/build/nano/ros2}")
-reference="$sophpi/install/native-dds"
+reference="$tidesense/install/native-dds"
 sources="$reference/ws/src"
 work=$(realpath -m "${OPENVINS_ROS2_BUILD_DIR:-$out/../ros2-armv7-build}")
 prefix="${OPENVINS_ROS2_ARMV7_PREFIX:-$work/install}"
 if [[ -z ${OPENVINS_ROS2_ARMV7_PREFIX:-} ]]; then
     if [[ ! -x "$reference/venv/bin/colcon" || ! -d "$sources/cyclonedds" ]]; then
-        echo "Prepare the pinned DDS sources with $sophpi/scripts/schurvins/native_dds/build.sh first" >&2
+        echo "Prepare the pinned DDS sources with $tidesense/scripts/schurvins/native_dds/build.sh first" >&2
         exit 1
     fi
-    source "$sophpi/scripts/ros2-setup.sh"
+    source "$tidesense/scripts/ros2-setup.sh"
     tidesense_source_ros2
     source "$reference/venv/bin/activate"
     mkdir -p "$work"
@@ -35,7 +35,7 @@ if [[ -z ${OPENVINS_ROS2_ARMV7_PREFIX:-} ]]; then
 fi
 set -u
 prefix=$(realpath "$prefix")
-bridge="$sophpi/scripts/schurvins"
+bridge="$tidesense/scripts/schurvins"
 test -f "$bridge/ros_bridge_native.cpp"
 test -f "$prefix/lib/librmw_cyclonedds_cpp.so"
 mkdir -p "$out/lib"

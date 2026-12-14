@@ -244,13 +244,13 @@ That recording has no position ground truth.
 
 ## ROS 2 pose output
 
-The optional publisher uses Sophpi's native ROS 2 bridge with Cyclone DDS.
+The optional publisher uses TideSense's native ROS 2 bridge with Cyclone DDS.
 It runs in a separate process on the Nano and ROS 2 subscribers connect
 directly. The publisher build uses the pinned native DDS sources prepared by
-`~/sophpi/scripts/schurvins/native_dds/build.sh` and an ARMv7 glibc cross compiler.
+`$TIDESENSE_SDK/scripts/schurvins/native_dds/build.sh` and an ARMv7 glibc cross compiler.
 
 ```sh
-bash nano/build-ros2.sh "$TIDESENSE_ROOT"
+bash nano/build-ros2.sh "$TIDESENSE_SDK"
 ```
 
 Deploy the generated `ros2/` directory alongside `run-board.sh` on the Nano.

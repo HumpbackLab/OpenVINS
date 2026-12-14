@@ -34,15 +34,16 @@ bin/openvins_replay_benchmark --dataset /data/V1_01 --config-dir share/openvins/
 
 ## 编译 Nano 实时程序
 
-准备 TideSense 中含 `tide_cam/src/cv610/camera_isp.c` 和 `tide_cam/recording/cv610/live-imu.h` 的版本（迁移提交 `dff34dc225bf`），在 SDK 工作区先构建 Nano 内核及 MPP 模块。以下按 SDK 工作区在 `~/cv610`、TideSense 在 `~/sophpi` 举例。
+在 TideSense 工作区根目录执行以下命令。清单会将 OpenVINS 和 Hi3516CV610 检出到工作区，直接使用 `$TIDESENSE_SDK/tide_cam`。
 
 ```bash
-source "$HOME/cv610/cv610-env.sh"
-export CV610_SDK_DIR="$HOME/cv610/Hi3516CV610"
-export TIDESENSE_ROOT="$HOME/sophpi"
-export TIDE_CAM_DIR="$TIDESENSE_ROOT/tide_cam"
-nano/build.sh
+source scripts/nano/env.sh
+bash "$TIDESENSE_SDK/scripts/nano/setup.sh"
+bash "$TIDESENSE_SDK/scripts/nano/build.sh" sdk
+bash "$TIDESENSE_SDK/scripts/nano/build.sh" openvins
 ```
+
+下述独立命令在 `$TIDESENSE_SDK/openvins` 目录执行。
 
 `nano/build.sh [输出目录]` 会自行编译回放和实时估计器。估计器用 glibc 静态链接。相机进程及 IVE 辅助进程用海思 musl，分别取用 SDK 的 `soc/include`、`soc/config/gcc`、`soc/libs/musl`、`soc/drivers/mpp/cbb/isp`（tide_cam 的 I²C 适配）、`examples/mpp/common/sdk_init` 和 `output/mpp/ko`。请确保工具链的 `arm-v01c02-linux-musleabi-gcc` 在 PATH 内。部署实时 VIO 需要 bundle 内的 live 目录。离线 IVE 回放还需复制同级的 ive 目录。
 
@@ -55,12 +56,11 @@ nano/build.sh
 ROS 2 仅在发布位姿或打 Configurator 包时需要。TideSense 的 `scripts/schurvins/native_dds/build.sh` 按 `sources.repos` 准备 `install/native-dds/venv` 和 `install/native-dds/ws/src`。本仓库用这些源文件交叉编译 ARMv7 运行库和 `scripts/schurvins/ros_bridge_native.cpp`。已有 ARMv7 运行库时可设置 `OPENVINS_ROS2_ARMV7_PREFIX` 跳过 colcon 构建。
 
 ```bash
-nano/build-ros2.sh "$TIDESENSE_ROOT"
-bash "$TIDESENSE_ROOT/tide_configurator/boards/tidesense_nano/package-openvins.sh" \
-    "$PWD/build/nano/bundle" "$PWD/build/nano/ros2" - "$PWD/build/openvins-nano.tar.gz"
+bash "$TIDESENSE_SDK/scripts/nano/build.sh" ros2
+bash "$TIDESENSE_SDK/scripts/nano/build.sh" package
 ```
 
-`-` 生成无设备标定的包。通过 Configurator 部署到 `/mnt/sdcard/openvins` 后，先应用本机的单目相机与 IMU 联合标定。仓库中的 EuRoC 配置只用于回放。
+工作区生成的 `$TIDESENSE_SDK/install/nano/openvins-nano.tar.gz` 不含设备标定。通过 Configurator 部署到板级配置指定的目录后，先应用本机的单目相机与 IMU 联合标定。仓库中的 EuRoC 配置只用于回放。
 
 ## 同步上游与审查改动
 

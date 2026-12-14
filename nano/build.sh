@@ -4,8 +4,9 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
-sdk=$(realpath "${CV610_SDK_DIR:?Set CV610_SDK_DIR to the Hi3516CV610 SDK}")
-cam=$(realpath "${TIDE_CAM_DIR:-${TIDESENSE_ROOT:-$sdk}/tide_cam}")
+: "${TIDESENSE_SDK:?Source scripts/nano/env.sh in the TideSense workspace first}"
+sdk=$(realpath "${CV610_SDK_DIR:-$TIDESENSE_SDK/Hi3516CV610}")
+cam=$(realpath "${TIDE_CAM_DIR:-$TIDESENSE_SDK/tide_cam}")
 out=$(realpath -m "${1:-$root/build/nano}")
 cross=${CV610_CROSS:-arm-v01c02-linux-musleabi-}
 libs=$sdk/soc/libs/musl
