@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "flow-depth.h"
 #include <Eigen/Geometry>
+#include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +16,7 @@ namespace tidesense_openvins {
 // feed_monocular runs synchronously on the thread feeding the camera. The
 // standalone dataset runner does not supply a prior and keeps its old limits.
 struct FlowPrior {
+    FlowDepth depth;
     int ransac_iterations = 1000;
     bool valid = false;
     Eigen::Matrix3f rotation = Eigen::Matrix3f::Identity();
@@ -26,19 +30,33 @@ struct FlowPrior {
     }
 
     template<class Camera, class Points>
-    void seed(Camera &camera, Points &next, int width, int height) const
+    void seed(Camera &camera, const std::vector<size_t> &ids, Points &next, int width, int height)
     {
         if (!valid)
             return;
-        for (auto &key : next) {
+        const bool moving = !depth.translation.isZero();
+        if (moving) {
+            depth.fit();
+            if (depth.adaptive)
+                depth.shallow.assign(next.size(), 0);
+        }
+        const float focal = moving ? static_cast<float>(camera.get_K()(0, 0)) : 0;
+        for (size_t i = 0; i < next.size(); ++i) {
+            auto &key = next[i];
             const auto uv = camera.undistort_cv(key.pt);
-            const Eigen::Vector3f ray = rotation * Eigen::Vector3f(uv.x, uv.y, 1);
+            const Eigen::Vector3f original(uv.x, uv.y, 1);
+            Eigen::Vector3f ray = rotation * original;
+            if (moving)
+                ray = depth.predict(i, ids[i], original, ray, focal);
             if (!(ray.z() > 0))
                 continue;
             const auto pixel = camera.distort_cv({ray.x() / ray.z(), ray.y() / ray.z()});
             if (pixel.x >= 0 && pixel.x < width && pixel.y >= 0 && pixel.y < height)
                 key.pt = pixel;
+            else if (!depth.shallow.empty())
+                depth.shallow[i] = 0;
         }
+        depth.consume();
     }
 };
 
@@ -46,6 +64,15 @@ inline thread_local FlowPrior flow_prior;
 
 class GyroFlow {
 public:
+    explicit GyroFlow(double gravity = 9.81) : gravity_(gravity)
+    {
+        flow_prior = FlowPrior{};
+        const char *translate = std::getenv("OPENVINS_FLOW_TRANSLATION");
+        const char *adaptive = std::getenv("OPENVINS_IVE_ADAPTIVE");
+        flow_prior.depth.translate = translate && std::strcmp(translate, "1") == 0;
+        flow_prior.depth.adaptive = adaptive && std::strcmp(adaptive, "1") == 0;
+    }
+
     template<class Sample>
     void push(const Sample &sample)
     {
@@ -60,6 +87,8 @@ public:
         flow_prior.ransac_iterations = 64;
         flow_prior.valid = false;
         const double start = std::exchange(last_target_, target);
+        auto &depth = flow_prior.depth;
+        depth.begin(start, target);
         if (!initialized || start < 0 || target <= start || target - start > 0.5 || samples_.size() < 2)
             return;
         while (samples_.size() > 2 && samples_[1].time <= start)
@@ -78,6 +107,18 @@ public:
         const Eigen::Vector3d ba = state._imu->bias_a().template cast<double>();
         const Eigen::Matrix3d imu_to_cam = state._calib_IMUtoCAM.at(0)->Rot().template cast<double>();
 
+        const bool propagate = (depth.translate || depth.adaptive) && target - start <= .12 &&
+            std::abs(state._timestamp + state._calib_dt_CAMtoIMU->value()(0) - start) < .002;
+        Eigen::Vector3d velocity, gravity, displacement = Eigen::Vector3d::Zero();
+        Eigen::Matrix3d accel;
+        if (propagate) {
+            // Express displacement in the IMU frame at the previous image.
+            const Eigen::Matrix3d initial = state._imu->Rot().template cast<double>();
+            velocity = initial * state._imu->vel().template cast<double>();
+            gravity = gravity_ * initial.col(2);
+            accel = state._calib_imu_ACCtoIMU->Rot().template cast<double>() *
+                    State::Dm(model, state._calib_imu_da->value()).template cast<double>();
+        }
         Eigen::Matrix3d rotation = Eigen::Matrix3d::Identity();
         for (size_t i = 1; i < samples_.size(); ++i) {
             const auto &a = samples_[i - 1];
@@ -98,11 +139,23 @@ public:
             const double angle = delta.norm();
             if (!std::isfinite(angle))
                 return;
+            if (propagate) {
+                const double h = end - begin;
+                const Eigen::Vector3d a0 = rotation.transpose() * (accel * acc) - gravity;
+                displacement += h * (velocity + .5 * h * a0);
+                velocity += h * a0;
+            }
             if (angle > 1e-12)
                 rotation = Eigen::AngleAxisd(angle, delta / angle) * rotation;
         }
-        // Ignore subpixel gyro jitter around rest.
-        if (3.0 - rotation.trace() < 1e-6)
+        if (propagate) {
+            const Eigen::Vector3d offset = state._calib_IMUtoCAM.at(0)->pos().template cast<double>();
+            const Eigen::Vector3d t = offset - imu_to_cam * rotation * (imu_to_cam.transpose() * offset + displacement);
+            if (t.allFinite() && t.norm() > .015 && t.norm() < 3.)
+                depth.translation = t.cast<float>();
+        }
+        // Pure translation can still provide an LK prior.
+        if (3.0 - rotation.trace() < 1e-6 && depth.translation.isZero())
             return;
         flow_prior.rotation = (imu_to_cam * rotation * imu_to_cam.transpose()).cast<float>();
         flow_prior.valid = flow_prior.rotation.allFinite();
@@ -117,6 +170,7 @@ private:
         Eigen::Vector3d w, a;
     };
     std::deque<SamplePair> samples_;
+    double gravity_;
     double last_target_ = -1;
     uint64_t predicted_ = 0;
 };

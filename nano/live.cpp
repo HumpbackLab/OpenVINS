@@ -306,7 +306,7 @@ int main(int argc, char **argv) try
     const bool use_gyro = !prediction || !std::strcmp(prediction, "1");
     if (!use_gyro && std::strcmp(prediction, "0"))
         throw std::runtime_error("OPENVINS_GYRO_PREDICTION must be 0 or 1");
-    tidesense_openvins::GyroFlow flow;
+    tidesense_openvins::GyroFlow flow(params.gravity_mag);
     LiveCamera camera(argv[4], use_ive);
     std::cerr << "Live OpenVINS LK: " << (use_ive ? "IVE" : "CPU") << '\n';
 

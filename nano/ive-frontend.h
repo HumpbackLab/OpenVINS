@@ -13,7 +13,8 @@ void pyramid(const cv::Mat &image, std::vector<cv::Mat> &output, cv::Size window
 void track(const std::vector<cv::Mat> &previous, const std::vector<cv::Mat> &current,
            const std::vector<cv::Point2f> &points, std::vector<cv::Point2f> &next,
            std::vector<unsigned char> &status, std::vector<float> &error,
-           cv::Size window, int levels, cv::TermCriteria criteria, int flags);
+           cv::Size window, int levels, cv::TermCriteria criteria, int flags,
+           const std::vector<unsigned char> &shallow = {});
 
 }
 

@@ -10,7 +10,7 @@
 #include <thread>
 #include <unistd.h>
 
-static void check(int width, int height, unsigned levels, unsigned padded_height)
+static void check(int width, int height, unsigned levels, unsigned padded_height, std::vector<unsigned char> shallow = {})
 {
     int fd[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd))
@@ -31,6 +31,7 @@ static void check(int width, int height, unsigned levels, unsigned padded_height
         ive_lk_request request;
         transfer(&request, sizeof(request));
         assert(ive_lk_levels(&request) == levels && request.count == 2);
+        assert(ive_lk_shallow(&request) == std::count(shallow.begin(), shallow.end(), 1));
         assert(request.width == unsigned(width) && request.height == padded_height);
         for (int frame = 0; frame < 2; ++frame) {
             for (unsigned i = 0; i < levels; ++i) {
@@ -44,22 +45,33 @@ static void check(int width, int height, unsigned levels, unsigned padded_height
                 }
             }
         }
-        ive_lk_point pts[2];
-        transfer(pts, sizeof(pts));
-        transfer(pts, sizeof(pts));
-        pts[0].y = (height - 1) * IVE_LK_SCALE;
-        pts[1].y = height * IVE_LK_SCALE;
-        unsigned char status[] = {1, 1};
-        uint16_t errors[] = {0, 0};
-        transfer(pts, sizeof(pts), true);
-        transfer(status, sizeof(status), true);
-        transfer(errors, sizeof(errors), true);
+        for (unsigned group = 0; group < 2; ++group) {
+            const unsigned count = group ? ive_lk_shallow(&request) : 2 - ive_lk_shallow(&request);
+            if (!count)
+                continue;
+            ive_lk_point pts[2];
+            transfer(pts, count * sizeof(*pts));
+            transfer(pts, count * sizeof(*pts));
+            unsigned char valid[] = {1, 1};
+            uint16_t errors[2];
+            for (unsigned i = 0; i < count; ++i) {
+                const bool first = pts[i].x == 20 * IVE_LK_SCALE;
+                if (!shallow.empty())
+                    assert(shallow[first ? 0 : 1] == group);
+                pts[i].y = (height - int(first)) * IVE_LK_SCALE;
+                errors[i] = (first ? 3 : 7) * IVE_LK_SCALE;
+            }
+            transfer(pts, count * sizeof(*pts), true);
+            transfer(valid, count, true);
+            transfer(errors, count * sizeof(*errors), true);
+        }
     });
     std::vector<cv::Point2f> points{{20, 20}, {50, 50}}, next = points;
     std::vector<unsigned char> status;
     std::vector<float> error;
-    tidesense_ive::track(pyramid, pyramid, points, next, status, error, {15, 15}, 5, {}, 0);
+    tidesense_ive::track(pyramid, pyramid, points, next, status, error, {15, 15}, 5, {}, 0, shallow);
     assert(status[0] && !status[1]);
+    assert(next[0].y == height - 1 && error[0] == 3 && error[1] == 0);
     worker.join();
     tidesense_ive::set_live_socket(-1);
     assert(!tidesense_ive::enabled());
@@ -71,6 +83,8 @@ int main()
 {
     unsetenv("OPENVINS_IVE_HELPER");
     check(640, 400, 4, 512);
+    check(640, 400, 4, 512, {1, 0});
+    check(640, 400, 4, 512, {1, 1});
     check(640, 480, 3, 480);
     check(320, 200, 3, 256);
 }

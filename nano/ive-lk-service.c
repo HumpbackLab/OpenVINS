@@ -126,11 +126,10 @@ static int run_lk(struct work *work, unsigned count, unsigned level)
     return 0;
 }
 
-static int track(int fd, struct work *work, const struct ive_lk_request *request, int refine_small_motion)
+static int track_batch(int fd, struct work *work, unsigned count, unsigned max_level, int refine_small_motion)
 {
-    unsigned bytes = request->count * sizeof(ot_svp_point_s25q7);
-    if (receive_pyramids(fd, work, request) ||
-        buffer_allocate(&work->previous, IVE_LK_POINTS * sizeof(ot_svp_point_s25q7)) ||
+    unsigned bytes = count * sizeof(ot_svp_point_s25q7);
+    if (buffer_allocate(&work->previous, IVE_LK_POINTS * sizeof(ot_svp_point_s25q7)) ||
         buffer_allocate(&work->next, IVE_LK_POINTS * sizeof(ot_svp_point_s25q7)) ||
         buffer_allocate(&work->status, IVE_LK_POINTS) ||
         buffer_allocate(&work->error, IVE_LK_POINTS * sizeof(td_u9q7)))
@@ -140,21 +139,21 @@ static int track(int fd, struct work *work, const struct ive_lk_request *request
         worker_transfer(fd, work->next.data, bytes, 0) != 1)
         return -1;
 
-    if (run_lk(work, request->count, ive_lk_levels(request) - 1))
+    if (run_lk(work, count, max_level))
         return -1;
 
     // Coarse levels can jump to a different patch in an almost stationary scene.
     // Re-track from the original pixels at full resolution so those outliers
     // do not end the initial zero-velocity updates.
-    if (refine_small_motion && mostly_subpixel(work, request->count)) {
+    if (refine_small_motion && mostly_subpixel(work, count)) {
         memcpy(work->next.data, work->previous.data, bytes);
-        if (run_lk(work, request->count, 0))
+        if (run_lk(work, count, 0))
             return -1;
     }
 
     return worker_transfer(fd, work->next.data, bytes, 1) == 1 &&
-           worker_transfer(fd, work->status.data, request->count, 1) == 1 &&
-           worker_transfer(fd, work->error.data, request->count * sizeof(td_u9q7), 1) == 1 ? 0 : -1;
+           worker_transfer(fd, work->status.data, count, 1) == 1 &&
+           worker_transfer(fd, work->error.data, count * sizeof(td_u9q7), 1) == 1 ? 0 : -1;
 }
 
 int ive_lk_serve(int fd, int refine_small_motion)
@@ -165,12 +164,18 @@ int ive_lk_serve(int fd, int refine_small_motion)
     struct ive_lk_request request;
     int input;
     while ((input = worker_transfer(fd, &request, sizeof(request), 0)) == 1) {
-        if (ive_lk_levels(&request) > IVE_LK_MAX_LEVELS)
+        const unsigned shallow = ive_lk_shallow(&request);
+        if (shallow > request.count)
             goto end;
         const unsigned scale = 1u << (ive_lk_levels(&request) - 1);
         if (request.width < 64 * scale || request.width > 1280 || request.height < 64 * scale ||
             request.height > 720 || request.width % scale || request.height % scale ||
-            request.count == 0 || request.count > IVE_LK_POINTS || track(fd, &work, &request, refine_small_motion))
+            request.count == 0 || request.count > IVE_LK_POINTS ||
+            receive_pyramids(fd, &work, &request))
+            goto end;
+        if (request.count > shallow && track_batch(fd, &work, request.count - shallow, ive_lk_levels(&request) - 1, refine_small_motion))
+            goto end;
+        if (shallow && track_batch(fd, &work, shallow, 1, 0))
             goto end;
         ++calls;
     }

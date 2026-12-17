@@ -140,7 +140,8 @@ void pyramid(const cv::Mat &image, std::vector<cv::Mat> &output, cv::Size window
 void track(const std::vector<cv::Mat> &previous, const std::vector<cv::Mat> &current,
            const std::vector<cv::Point2f> &points, std::vector<cv::Point2f> &next,
            std::vector<unsigned char> &status, std::vector<float> &error,
-           cv::Size window, int levels, cv::TermCriteria criteria, int flags)
+           cv::Size window, int levels, cv::TermCriteria criteria, int flags,
+           const std::vector<unsigned char> &shallow)
 {
     if (!enabled()) {
         cv::calcOpticalFlowPyrLK(previous, current, points, next, status, error,
@@ -174,32 +175,56 @@ void track(const std::vector<cv::Mat> &previous, const std::vector<cv::Mat> &cur
     std::array<uint16_t, IVE_LK_POINTS> errors;
     status.resize(points.size());
     error.resize(points.size());
-    for (size_t index = 0; index < points.size(); ++index) {
+    if (!shallow.empty() && shallow.size() != points.size())
+        throw std::runtime_error("Invalid IVE level selection");
+    std::array<size_t, IVE_LK_POINTS> order;
+    size_t full = 0;
+    for (size_t i = 0; i < points.size(); ++i)
+        if (shallow.empty() || !shallow[i])
+            order[full++] = i;
+    const size_t fine = points.size() - full;
+    if (fine) {
+        size_t dst = full;
+        for (size_t i = 0; i < points.size(); ++i)
+            if (shallow[i])
+                order[dst++] = i;
+        request.extra_levels |= static_cast<uint16_t>(fine << 1);
+    }
+    for (size_t i = 0; i < points.size(); ++i) {
+        const auto index = order[i];
         const auto fixed = [](const cv::Point2f &point) {
             return ive_lk_point{static_cast<int32_t>(std::lround(point.x * IVE_LK_SCALE)),
                                 static_cast<int32_t>(std::lround(point.y * IVE_LK_SCALE))};
         };
-        previous_points[index] = fixed(points[index]);
-        next_points[index] = fixed(next[index]);
+        previous_points[i] = fixed(points[index]);
+        next_points[i] = fixed(next[index]);
     }
-    const size_t point_bytes = points.size() * sizeof(ive_lk_point);
     worker.send(&request, sizeof(request));
     worker.upload(previous, request);
     worker.upload(current, request);
-    worker.send(previous_points.data(), point_bytes);
-    worker.send(next_points.data(), point_bytes);
-    worker.receive(next_points.data(), point_bytes);
-    worker.receive(status.data(), status.size());
-    worker.receive(errors.data(), error.size() * sizeof(uint16_t));
-
-    for (size_t index = 0; index < points.size(); ++index) {
+    std::array<unsigned char, IVE_LK_POINTS> valid;
+    auto batch = [&](size_t offset, size_t count) {
+        if (!count)
+            return;
+        const size_t bytes = count * sizeof(ive_lk_point);
+        worker.send(previous_points.data() + offset, bytes);
+        worker.send(next_points.data() + offset, bytes);
+        worker.receive(next_points.data() + offset, bytes);
+        worker.receive(valid.data() + offset, count);
+        worker.receive(errors.data() + offset, count * sizeof(uint16_t));
+    };
+    batch(0, full);
+    batch(full, fine);
+    for (size_t i = 0; i < points.size(); ++i) {
+        const auto index = order[i];
+        status[index] = valid[i];
         if (status[index]) {
-            next[index].x = next_points[index].x / static_cast<float>(IVE_LK_SCALE);
-            next[index].y = next_points[index].y / static_cast<float>(IVE_LK_SCALE);
+            next[index].x = next_points[i].x / static_cast<float>(IVE_LK_SCALE);
+            next[index].y = next_points[i].y / static_cast<float>(IVE_LK_SCALE);
         }
         status[index] = status[index] && next[index].x >= 0 && next[index].x < width &&
                         next[index].y >= 0 && next[index].y < height;
-        error[index] = status[index] ? errors[index] / static_cast<float>(IVE_LK_SCALE) : 0;
+        error[index] = status[index] ? errors[i] / static_cast<float>(IVE_LK_SCALE) : 0;
     }
 }
 

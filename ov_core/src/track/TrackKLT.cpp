@@ -166,7 +166,7 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
   std::vector<uchar> mask_ll;
   std::vector<cv::KeyPoint> pts_left_new = pts_left_old;
 #ifdef OPENVINS_TIDESENSE
-  tidesense_openvins::flow_prior.seed(*camera_calib.at(cam_id), pts_left_new, img.cols, img.rows);
+  tidesense_openvins::flow_prior.seed(*camera_calib.at(cam_id), ids_left_old, pts_left_new, img.cols, img.rows);
 #endif
 
   // Lets track temporally
@@ -206,6 +206,12 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
     // If it is a good track, and also tracked from left to right
     if (mask_ll[i]) {
 #ifdef OPENVINS_TIDESENSE
+      auto &prior = tidesense_openvins::flow_prior;
+      if (!prior.depth.translation.isZero()) {
+        const auto a = camera_calib.at(cam_id)->undistort_cv(pts_left_old[i].pt);
+        const auto b = camera_calib.at(cam_id)->undistort_cv(pts_left_new[i].pt);
+        prior.depth.observe(ids_left_old[i], prior.rotation * Eigen::Vector3f(a.x, a.y, 1), Eigen::Vector3f(b.x, b.y, 1));
+      }
       // Recover the first observation only after LK, RANSAC and image mask checks.
       // Never reinsert a previous position of a track already consumed by the EKF.
       if (keep_origin && ids_left_old[i] > last_existing_id) {
@@ -910,7 +916,8 @@ void TrackKLT::perform_matching(const std::vector<cv::Mat> &img0pyr, const std::
   std::vector<float> error;
   cv::TermCriteria term_crit = cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 30, 0.01);
 #ifdef OPENVINS_TIDESENSE
-  tidesense_ive::track(img0pyr, img1pyr, pts0, pts1, mask_klt, error, win_size, pyr_levels, term_crit, cv::OPTFLOW_USE_INITIAL_FLOW);
+  tidesense_ive::track(img0pyr, img1pyr, pts0, pts1, mask_klt, error, win_size, pyr_levels, term_crit, cv::OPTFLOW_USE_INITIAL_FLOW,
+                        tidesense_openvins::flow_prior.depth.shallow);
 #else
   cv::calcOpticalFlowPyrLK(img0pyr, img1pyr, pts0, pts1, mask_klt, error, win_size, pyr_levels, term_crit, cv::OPTFLOW_USE_INITIAL_FLOW);
 #endif

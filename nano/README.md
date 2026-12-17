@@ -53,6 +53,28 @@ coverage or when the prediction falls outside the image. An IMU gap above
 10 ms or an image gap above 500 ms disables prediction for that frame.
 Existing acquisition checks still reject larger IMU discontinuities.
 
+Two independent experiments are off by default. Both need gyro prediction
+enabled and operate only on the live mono stream.
+
+- `OPENVINS_FLOW_TRANSLATION=1` augments rotation with camera translation.
+  Starting at the last filter state, the front end integrates velocity and
+  calibrated acceleration over the same IMU interval and accounts for the
+  camera lever arm. It triangulates a depth for accepted tracks from the
+  previous pair. A robust dominant-plane fit can seed newly detected points.
+  Unavailable depth falls back to rotation. The estimates do not enter the
+  EKF as depth measurements.
+- `OPENVINS_IVE_ADAPTIVE=1` groups points into two-level and full-depth
+  IVE batches. With rotation alone, only points with a predicted parallax
+  below 3 pixels use two levels. With translation enabled, plane-supported
+  predictions below 80 pixels also qualify. Each image pyramid is sent
+  once. The response is restored to the original feature order. Build and
+  deploy the matching IVE camera worker with the estimator for this option.
+
+Both experiments discard depth history on missing IMU coverage, image gaps
+over 120 ms or a stale filter timestamp. A translation above 1.5 cm may
+activate prediction even when rotation is negligible. The RANSAC thresholds
+and iteration limits are unchanged.
+
 When a gyro prior is valid, the live tracker removes failed LK matches before
 fitting the motion model, then maps the inlier mask back to the original
 track IDs. A failed IVE slot can still contain its predicted pixel.
@@ -174,6 +196,8 @@ Check the pyramid transfer and real-image bounds with host OpenCV and a
 socket pair. This test requires no board.
 
 ```sh
+g++ -std=c++17 -I/usr/include/eigen3 tests/flow-depth.cpp -o /tmp/nano-depth-test
+/tmp/nano-depth-test
 g++ -std=c++17 -pthread tests/ive-pyramid.cpp ive-frontend.cpp \
     $(pkg-config --cflags --libs opencv4) -o /tmp/nano-ive-test
 /tmp/nano-ive-test
