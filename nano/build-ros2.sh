@@ -10,13 +10,17 @@ sources="$reference/ws/src"
 work=$(realpath -m "${OPENVINS_ROS2_BUILD_DIR:-$out/../ros2-armv7-build}")
 prefix="${OPENVINS_ROS2_ARMV7_PREFIX:-$work/install}"
 if [[ -z ${OPENVINS_ROS2_ARMV7_PREFIX:-} ]]; then
-    if [[ ! -x "$reference/venv/bin/colcon" || ! -d "$sources/cyclonedds" ]]; then
+    if [[ ! -f "$reference/venv/bin/activate" || ! -x "$reference/venv/bin/python3" || ! -d "$sources/cyclonedds" ]]; then
         echo "Prepare the pinned DDS sources with $tidesense/scripts/schurvins/native_dds/build.sh first" >&2
         exit 1
     fi
     source "$tidesense/scripts/ros2-setup.sh"
     tidesense_source_ros2
     source "$reference/venv/bin/activate"
+    if ! command -v colcon >/dev/null; then
+        echo "colcon is required in the Nano ROS 2 build environment" >&2
+        exit 1
+    fi
     mkdir -p "$work"
     (
         cd "$work"
