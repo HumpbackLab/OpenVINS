@@ -21,6 +21,7 @@
 
 #ifdef OPENVINS_FP32_BACKEND
 #include "msckf-policy.h"
+#include "msckf-schedule.h"
 #endif
 #include "VioManager.h"
 
@@ -543,6 +544,22 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // Now that we have a list of features, lets do the EKF update for MSCKF and SLAM!
   //===================================================================================
 
+#ifdef OPENVINS_FP32_BACKEND
+  auto &visual = nano_ekf::frame.visual;
+  visual.lost = feats_lost.size();
+  visual.marginal = feats_marg.size();
+  visual.full_length = feats_maxtracks.size();
+  // Finish active tracks through the normal MSCKF and cleanup path. KLT
+  // keeps tracking their IDs, starting a fresh segment on the next image.
+  const auto &opts = state->_options;
+  if (nano_ekf::options().stagger && opts.num_cameras == 1 && opts.max_slam_features == 0 && !trackARUCO &&
+      state->_features_SLAM.empty() && (int)state->_clones_IMU.size() == opts.max_clone_size + 1 &&
+      (int)featsup_MSCKF.size() < opts.max_msckf_in_update) {
+    const auto active = trackFEATS->get_feature_database()->features_containing(state->_timestamp, false, true);
+    visual.early = nano_ekf::stagger_tracks(featsup_MSCKF, active, state->_clones_IMU, opts.max_msckf_in_update);
+  }
+#endif
+
   // Sort based on track length
   // TODO: we should have better selection logic here (i.e. even feature distribution in the FOV etc..)
   // TODO: right now features that are "lost" are at the front of this vector, while ones at the end are long-tracks
@@ -560,8 +577,20 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // Pass them to our MSCKF updater
   // NOTE: if we have more then the max, we select the "best" ones (i.e. max tracks) for this update
   // NOTE: this should only really be used if you want to track a lot of features, or have limited computational resources
-  if ((int)featsup_MSCKF.size() > state->_options.max_msckf_in_update)
-    featsup_MSCKF.erase(featsup_MSCKF.begin(), featsup_MSCKF.end() - state->_options.max_msckf_in_update);
+  if ((int)featsup_MSCKF.size() > state->_options.max_msckf_in_update) {
+    const auto first = featsup_MSCKF.end() - state->_options.max_msckf_in_update;
+#ifdef OPENVINS_FP32_BACKEND
+    if (nano_ekf::options().csv.is_open()) {
+      visual.over_limit = first - featsup_MSCKF.begin();
+      visual.over_limit_multi = std::count_if(featsup_MSCKF.begin(), first, [](const auto &track) {
+        size_t n = 0;
+        for (const auto &cam : track->timestamps) n += cam.second.size();
+        return n >= 2;
+      });
+    }
+#endif
+    featsup_MSCKF.erase(featsup_MSCKF.begin(), first);
+  }
 #ifdef OPENVINS_FP32_BACKEND
   nano_ekf::frame.msckf = true;
   nano_ekf::frame.visual.candidates = featsup_MSCKF.size();

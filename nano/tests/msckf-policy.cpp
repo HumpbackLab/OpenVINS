@@ -39,7 +39,13 @@ int main()
     unsetenv("OPENVINS_EKF_CSV");
     unsetenv("OPENVINS_MSCKF_HUBER");
     unsetenv("OPENVINS_MSCKF_GUARD");
-    assert(!options().csv.is_open() && !options().huber && !options().guard);
+    unsetenv("OPENVINS_MSCKF_STAGGER");
+    assert(!options().csv.is_open() && !options().huber && !options().guard && options().stagger);
+    setenv("OPENVINS_MSCKF_STAGGER", "0", 1);
+    assert(!Options{}.stagger);
+    setenv("OPENVINS_MSCKF_STAGGER", "1", 1);
+    assert(Options{}.stagger);
+    unsetenv("OPENVINS_MSCKF_STAGGER");
 
     options().guard = true;
     options().huber = true;

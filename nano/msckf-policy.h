@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Nano FP32/mixed backend. All options are off unless explicitly selected.
+// Nano FP32/mixed backend. Long-track staggering is enabled by default.
 #pragma once
 
 #include <Eigen/Dense>
@@ -15,10 +15,11 @@
 
 namespace nano_ekf {
 
-inline bool enabled(const char *name)
+inline bool enabled(const char *name, bool fallback = false)
 {
     const char *value = std::getenv(name);
-    if (!value || !std::strcmp(value, "0")) return false;
+    if (!value) return fallback;
+    if (!std::strcmp(value, "0")) return false;
     if (!std::strcmp(value, "1")) return true;
     throw std::invalid_argument(std::string(name) + " must be 0 or 1");
 }
@@ -26,6 +27,7 @@ inline bool enabled(const char *name)
 struct Options {
     bool huber = enabled("OPENVINS_MSCKF_HUBER");
     bool guard = enabled("OPENVINS_MSCKF_GUARD");
+    bool stagger = enabled("OPENVINS_MSCKF_STAGGER", true);
     std::ofstream csv;
 
     Options()
@@ -37,12 +39,13 @@ struct Options {
         csv << "timestamp_ns,kind,tracked,candidates,triangulated,accepted,downweighted,"
                "parallax_ok,spread_norm,weak,gain_scale,projected_rms_px,peak_track_rms_px,"
                "rows,res_before,res_after,proposed_dp_m,proposed_dv_mps,"
-               "pre_px,pre_py,pre_pz,pre_vx,pre_vy,pre_vz,post_px,post_py,post_pz,post_vx,post_vy,post_vz\n"
+               "pre_px,pre_py,pre_pz,pre_vx,pre_vy,pre_vz,post_px,post_py,post_pz,post_vx,post_vy,post_vz,"
+               "lost,marginal,full_length,early,over_limit,over_limit_multi\n"
             << std::setprecision(12);
     }
 };
 
-// Camera ingestion on Nano is synchronous. A frame can have zero or multiple
+// The Nano backend handles frames in order. A frame can have zero or multiple
 // corrections. Keep the guard scoped strictly to the MSCKF call.
 inline Options &options()
 {
@@ -51,6 +54,7 @@ inline Options &options()
 }
 
 struct Visual {
+    size_t lost = 0, marginal = 0, full_length = 0, early = 0, over_limit = 0, over_limit_multi = 0;
     int candidates = 0, triangulated = 0, accepted = 0, downweighted = 0, parallax_ok = 0;
     double sum_sq = 0, peak = 0, spread = 0;
     int rows = 0;
@@ -131,7 +135,8 @@ inline void write(const char *kind, const Estimate &pre, const Estimate &post, i
         << rows << ',' << before << ',' << after << ',' << dp << ',' << dv;
     for (const auto &vec : {pre.p, pre.v, post.p, post.v})
         for (int i = 0; i < 3; ++i) out << ',' << vec(i);
-    out << '\n';
+    out << ',' << v.lost << ',' << v.marginal << ',' << v.full_length << ',' << v.early
+        << ',' << v.over_limit << ',' << v.over_limit_multi << '\n';
     if (!out) throw std::runtime_error("Cannot write OPENVINS_EKF_CSV");
     frame.logged = true;
 }

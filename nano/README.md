@@ -181,10 +181,10 @@ sh run-board.sh record /path/on/sd/nano-capture 30 0123456789abcdef0123456789abc
 
 ### Frame diagnostics and experimental MSCKF controls
 
-The Nano FP32 and mixed runners support three independent environment
-variables. All are off by default. Keep `max_slam: 0` when comparing the
-MSCKF experiments so that SLAM landmark updates do not affect the results.
-The FP32 backend includes these hooks in the checked-in estimator sources.
+The Nano FP32 and mixed runners enable long-track staggering by default
+for monocular runs with SLAM and ArUco disabled. CSV logging, Huber
+weighting and the weak-update guard remain off by default. Keep
+`max_slam: 0` when comparing MSCKF settings.
 
 ```sh
 OPENVINS_EKF_CSV=/mnt/sdcard/openvins/results/ekf.csv \
@@ -203,11 +203,25 @@ in the world frame. For `none` both fields contain the current state.
 - `tracked` counts frontend IDs. `candidates`, `triangulated` and `accepted`
   count tracks sent to MSCKF, passing triangulation and passing the
   chi-square gate respectively.
+- `lost`, `marginal` and `full_length` count the disjoint sets of lost
+  tracks, remaining tracks touching the oldest clone, and full tracks
+  before the update limit. `early` counts active tracks pulled forward.
+  `over_limit` counts candidates omitted from this update, including
+  `over_limit_multi` with at least two observations. Omitted tracks may
+  be candidates again, so these counts do not measure unique losses.
 - `projected_rms_px` and `peak_track_rms_px` describe the unweighted
   nullspace residuals after gating. `res_before` and `res_after` are
   norms of the compressed residual and linearized residual after applying
   the increment. Their scale includes any prior weighting. Compare rows of
   the same kind and dimension. ZUPT residuals have IMU noise scaling.
+- Nano keeps `max_msckf_in_update: 40` in `estimator_config.yaml`.
+  OpenVINS keeps the longest tracks when this limit is exceeded.
+- By default, long tracks are spread across the last four frames of a
+  full window. Set `OPENVINS_MSCKF_STAGGER=0` to disable this scheduling.
+  With `max_clones: 11`, contiguous tracks with 9–11 observations can be
+  processed early. The scheduler fills only unused slots, in order of
+  expiry. KLT can keep tracking the same ID after the update, starting a
+  new observation sequence. Shorter sequences can reduce parallax.
 - `OPENVINS_MSCKF_HUBER=1` applies a Huber weight per accepted track
   based on its projected RMS, with cutoff 1.5 times the configured pixel
   noise standard deviation. The square root of the weight scales both the
@@ -228,6 +242,8 @@ Run the policy checks from this directory with a host compiler and Eigen.
 ```sh
 g++ -std=c++17 -I/usr/include/eigen3 tests/msckf-policy.cpp -o /tmp/nano-msckf-test
 /tmp/nano-msckf-test
+g++ -std=c++17 tests/msckf-schedule.cpp -o /tmp/nano-schedule-test
+/tmp/nano-schedule-test
 ```
 
 Check the pyramid transfer and real-image bounds with host OpenCV and a
