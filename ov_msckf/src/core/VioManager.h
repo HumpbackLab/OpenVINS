@@ -36,6 +36,7 @@
 namespace ov_core {
 struct ImuData;
 struct CameraData;
+struct MonoTracks;
 class TrackBase;
 class FeatureInitializer;
 } // namespace ov_core
@@ -79,6 +80,12 @@ public:
    * @param message Contains our timestamp, images, and camera ids
    */
   void feed_measurement_camera(const ov_core::CameraData &message) { track_image_and_update(message); }
+
+#ifdef OPENVINS_TIDESENSE
+  // Only for fixed-calibration mono KLT. Tracking never writes the filter's database.
+  void track_mono(const ov_core::CameraData &message, ov_core::MonoTracks &batch);
+  void feed_tracked_mono(const ov_core::CameraData &message, const ov_core::MonoTracks &batch);
+#endif
 
   /**
    * @brief Feed function for a synchronized simulated cameras
@@ -146,6 +153,7 @@ protected:
    * @param message Contains our timestamp, images, and camera ids
    */
   void track_image_and_update(const ov_core::CameraData &message);
+  void update_camera(const ov_core::CameraData &message, int tracked);
 
   /**
    * @brief This will do the propagation and feature updates to the state

@@ -7,7 +7,7 @@ namespace replay_profile {
 using Clock = std::chrono::steady_clock;
 enum Stage { Histogram, Pyramid, Detection, Flow, Normalize, Ransac, TrackOther,
              Clean, Triangulate, System, Compress, Ekf, Matching, Count };
-inline std::array<double, Count> elapsed{};
+inline thread_local std::array<double, Count> elapsed{};
 inline bool enabled = false;
 inline FILE *output = nullptr;
 inline void init() {

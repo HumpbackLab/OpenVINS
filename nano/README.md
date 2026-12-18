@@ -75,6 +75,44 @@ over 120 ms or a stale filter timestamp. A translation above 1.5 cm may
 activate prediction even when rotation is negligible. The RANSAC thresholds
 and iteration limits are unchanged.
 
+### Dual-core mono pipeline
+
+Set `OPENVINS_DUAL_CORE=1` for mono KLT in live or replay mode. The default
+is serial. For a live comparison with both optional predictors enabled, use
+
+```sh
+OPENVINS_DUAL_CORE=1 OPENVINS_FLOW_TRANSLATION=1 OPENVINS_IVE_ADAPTIVE=1 \
+OPENVINS_BACKEND=mixed OPENVINS_CONFIG_DIR=/mnt/sdcard/openvins/config \
+    sh run-board.sh live pipeline 600
+```
+
+The camera thread processes the pyramid, detection, LK and geometric
+filtering. One backend thread consumes ordered batches of IMU samples
+and observations, including recovered source-image observations, and owns
+the feature database, ZUPT, propagation, filter corrections and pose
+output. Initialization stays synchronous until the filter is ready.
+Tracking can advance one frame while the previous correction is running.
+A busy backend blocks the next handoff. Shutdown drains the last frame.
+This bounds internal buffering. A live camera can still drop frames.
+
+Live prediction takes a value snapshot of the last completed filter state.
+If that snapshot predates the source image, the frontend first propagates
+velocity and gravity to the source time, then integrates the image pair.
+A gap in that first interval disables translation for the pair. Timing
+can change which snapshot is available and therefore which matches survive.
+The generic dataset runner retains its unseeded KLT for both modes.
+
+Use fixed camera intrinsics and time offset, one camera, synchronous
+initialization and the default build with active retriangulation disabled.
+ArUco and camera downsampling are unsupported in this mode.
+The replay JSON fields `output_interval_mean_ms` and
+`output_interval_p95_ms` measure time between completions including input
+work. `vio_mean_ms` measures processing latency from decoded image to
+filter result, including handoff waits. Overlapping frames can increase
+latency while reducing the output interval.
+
+### Tracking checks
+
 When a gyro prior is valid, the live tracker removes failed LK matches before
 fitting the motion model, then maps the inlier mask back to the original
 track IDs. A failed IVE slot can still contain its predicted pixel.
@@ -196,6 +234,8 @@ Check the pyramid transfer and real-image bounds with host OpenCV and a
 socket pair. This test requires no board.
 
 ```sh
+g++ -std=c++17 -pthread tests/frame-worker.cpp -o /tmp/nano-frame-worker-test
+/tmp/nano-frame-worker-test
 g++ -std=c++17 -I/usr/include/eigen3 tests/flow-depth.cpp -o /tmp/nano-depth-test
 /tmp/nano-depth-test
 g++ -std=c++17 -pthread tests/ive-pyramid.cpp ive-frontend.cpp \

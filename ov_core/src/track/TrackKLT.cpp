@@ -39,7 +39,7 @@
 #endif
 using namespace ov_core;
 
-void TrackKLT::feed_new_camera(const CameraData &message) {
+void TrackKLT::track_camera(const CameraData &message, MonoTracks *batch) {
 
   // Error check that we have all the data
   if (message.sensor_ids.empty() || message.sensor_ids.size() != message.images.size() || message.images.size() != message.masks.size()) {
@@ -96,7 +96,9 @@ void TrackKLT::feed_new_camera(const CameraData &message) {
   // Either call our stereo or monocular version
   // If we are doing binocular tracking, then we should parallize our tracking
   if (num_images == 1) {
-    feed_monocular(message, 0);
+    feed_monocular(message, 0, batch);
+    if (batch)
+      batch->tracked = ids_last.at(message.sensor_ids.at(0)).size();
   } else if (num_images == 2 && use_stereo) {
     feed_stereo(message, 0, 1);
   } else if (!use_stereo) {
@@ -111,7 +113,7 @@ void TrackKLT::feed_new_camera(const CameraData &message) {
   }
 }
 
-void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
+void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id, MonoTracks *batch) {
 
   // Lock this data feed for this camera
   size_t cam_id = message.sensor_ids.at(msg_id);
@@ -189,6 +191,15 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
     return;
   }
 
+  auto observe = [&](size_t id, double time, const cv::Point2f &pt, const cv::Point2f &norm) {
+    if (batch)
+      batch->observations.push_back({id, time, pt.x, pt.y, norm.x, norm.y});
+    else
+      database->update_feature(id, time, cam_id, pt.x, pt.y, norm.x, norm.y);
+  };
+  if (batch)
+    batch->observations.reserve(pts_left_new.size() * 2);
+
   // Get our "good tracks"
   std::vector<cv::KeyPoint> good_left;
   std::vector<size_t> good_ids_left;
@@ -217,7 +228,7 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
       if (keep_origin && ids_left_old[i] > last_existing_id) {
         const auto &pt = pts_left_old[i].pt;
         const auto n = camera_calib.at(cam_id)->undistort_cv(pt);
-        database->update_feature(ids_left_old[i], previous, cam_id, pt.x, pt.y, n.x, n.y);
+        observe(ids_left_old[i], previous, pt, n);
       }
 #endif
       good_left.push_back(pts_left_new[i]);
@@ -228,7 +239,7 @@ void TrackKLT::feed_monocular(const CameraData &message, size_t msg_id) {
   // Update our feature database, with theses new observations
   for (size_t i = 0; i < good_left.size(); i++) {
     cv::Point2f npt_l = camera_calib.at(cam_id)->undistort_cv(good_left.at(i).pt);
-    database->update_feature(good_ids_left.at(i), message.timestamp, cam_id, good_left.at(i).pt.x, good_left.at(i).pt.y, npt_l.x, npt_l.y);
+    observe(good_ids_left.at(i), message.timestamp, good_left.at(i).pt, npt_l);
   }
 
   // Move forward in time

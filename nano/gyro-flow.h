@@ -81,8 +81,45 @@ public:
             samples_.pop_front();
     }
 
+    // Value-only copy. No pointer into a mutable filter state crosses threads.
+    struct Snapshot {
+        Eigen::Matrix3d gyro, sensitivity, accel, imu_to_cam;
+        Eigen::Vector3d bg, ba, velocity, gravity, offset;
+        double time;
+    };
+
+    template<class State>
+    Snapshot snapshot(const State &state) const
+    {
+        Snapshot out;
+        // Use the same raw-sensor bias and intrinsic convention as Propagator.
+        const auto model = state._options.imu_model;
+        out.gyro = state._calib_imu_GYROtoIMU->Rot().template cast<double>() *
+            State::Dm(model, state._calib_imu_dw->value()).template cast<double>();
+        out.sensitivity = State::Tg(state._calib_imu_tg->value()).template cast<double>() *
+            state._calib_imu_ACCtoIMU->Rot().template cast<double>() *
+            State::Dm(model, state._calib_imu_da->value()).template cast<double>();
+        out.bg = state._imu->bias_g().template cast<double>();
+        out.ba = state._imu->bias_a().template cast<double>();
+        out.imu_to_cam = state._calib_IMUtoCAM.at(0)->Rot().template cast<double>();
+
+        out.accel = state._calib_imu_ACCtoIMU->Rot().template cast<double>() *
+            State::Dm(model, state._calib_imu_da->value()).template cast<double>();
+        out.offset = state._calib_IMUtoCAM.at(0)->pos().template cast<double>();
+        const Eigen::Matrix3d initial = state._imu->Rot().template cast<double>();
+        out.velocity = initial * state._imu->vel().template cast<double>();
+        out.gravity = gravity_ * initial.col(2);
+        out.time = state._timestamp + state._calib_dt_CAMtoIMU->value()(0);
+        return out;
+    }
+
     template<class State>
     void prepare(double target, const State &state, bool initialized)
+    {
+        prepare(target, snapshot(state), initialized);
+    }
+
+    void prepare(double target, const Snapshot &state, bool initialized)
     {
         flow_prior.ransac_iterations = 64;
         flow_prior.valid = false;
@@ -91,65 +128,32 @@ public:
         depth.begin(start, target);
         if (!initialized || start < 0 || target <= start || target - start > 0.5 || samples_.size() < 2)
             return;
-        while (samples_.size() > 2 && samples_[1].time <= start)
-            samples_.pop_front();
         if (samples_.front().time > start || samples_.back().time < target)
             return;
 
-        // Use the same raw-sensor bias and intrinsic convention as Propagator.
-        const auto model = state._options.imu_model;
-        const Eigen::Matrix3d gyro = state._calib_imu_GYROtoIMU->Rot().template cast<double>() *
-            State::Dm(model, state._calib_imu_dw->value()).template cast<double>();
-        const Eigen::Matrix3d sensitivity = State::Tg(state._calib_imu_tg->value()).template cast<double>() *
-            state._calib_imu_ACCtoIMU->Rot().template cast<double>() *
-            State::Dm(model, state._calib_imu_da->value()).template cast<double>();
-        const Eigen::Vector3d bg = state._imu->bias_g().template cast<double>();
-        const Eigen::Vector3d ba = state._imu->bias_a().template cast<double>();
-        const Eigen::Matrix3d imu_to_cam = state._calib_IMUtoCAM.at(0)->Rot().template cast<double>();
-
-        const bool propagate = (depth.translate || depth.adaptive) && target - start <= .12 &&
-            std::abs(state._timestamp + state._calib_dt_CAMtoIMU->value()(0) - start) < .002;
-        Eigen::Vector3d velocity, gravity, displacement = Eigen::Vector3d::Zero();
-        Eigen::Matrix3d accel;
-        if (propagate) {
-            // Express displacement in the IMU frame at the previous image.
-            const Eigen::Matrix3d initial = state._imu->Rot().template cast<double>();
-            velocity = initial * state._imu->vel().template cast<double>();
-            gravity = gravity_ * initial.col(2);
-            accel = state._calib_imu_ACCtoIMU->Rot().template cast<double>() *
-                    State::Dm(model, state._calib_imu_da->value()).template cast<double>();
-        }
+        bool propagate = (depth.translate || depth.adaptive) && target - start <= .12;
+        Eigen::Vector3d velocity = state.velocity, gravity = state.gravity;
+        Eigen::Vector3d displacement = Eigen::Vector3d::Zero();
         Eigen::Matrix3d rotation = Eigen::Matrix3d::Identity();
-        for (size_t i = 1; i < samples_.size(); ++i) {
-            const auto &a = samples_[i - 1];
-            const auto &b = samples_[i];
-            const double dt = b.time - a.time;
-            if (!(dt > 0 && dt <= 0.010))
-                return;
-            // Clip the boundary samples to the two actual IMU-time image stamps.
-            const double begin = std::max(start, a.time);
-            const double end = std::min(target, b.time);
-            if (end <= begin)
-                continue;
-            const double alpha = (0.5 * (begin + end) - a.time) / dt;
-            const Eigen::Vector3d w = a.w + alpha * (b.w - a.w) - bg;
-            const Eigen::Vector3d acc = a.a + alpha * (b.a - a.a) - ba;
-            // A static ray rotates opposite to the body, newest increment on the left.
-            const Eigen::Vector3d delta = gyro * (w - sensitivity * acc) * (begin - end);
-            const double angle = delta.norm();
-            if (!std::isfinite(angle))
-                return;
+
+        // If the preceding correction is still running, advance the last
+        // completed velocity and gravity to the source image. Reset the
+        // displacement and rotation so LK only predicts the current pair.
+        if (propagate && std::abs(state.time - start) >= .002) {
+            propagate = state.time < start && start - state.time <= .12 && samples_.front().time <= state.time &&
+                integrate(state.time, start, state, true, rotation, velocity, gravity, displacement);
             if (propagate) {
-                const double h = end - begin;
-                const Eigen::Vector3d a0 = rotation.transpose() * (accel * acc) - gravity;
-                displacement += h * (velocity + .5 * h * a0);
-                velocity += h * a0;
+                velocity = rotation * velocity;
+                gravity = rotation * gravity;
             }
-            if (angle > 1e-12)
-                rotation = Eigen::AngleAxisd(angle, delta / angle) * rotation;
+            rotation.setIdentity();
+            displacement.setZero();
         }
+        if (!integrate(start, target, state, propagate, rotation, velocity, gravity, displacement))
+            return;
+        const auto &imu_to_cam = state.imu_to_cam;
         if (propagate) {
-            const Eigen::Vector3d offset = state._calib_IMUtoCAM.at(0)->pos().template cast<double>();
+            const auto &offset = state.offset;
             const Eigen::Vector3d t = offset - imu_to_cam * rotation * (imu_to_cam.transpose() * offset + displacement);
             if (t.allFinite() && t.norm() > .015 && t.norm() < 3.)
                 depth.translation = t.cast<float>();
@@ -165,6 +169,48 @@ public:
     uint64_t predicted_frames() const { return predicted_; }
 
 private:
+    bool integrate(double start, double target, const Snapshot &state, bool propagate,
+                   Eigen::Matrix3d &rotation, Eigen::Vector3d &velocity, const Eigen::Vector3d &gravity,
+                   Eigen::Vector3d &displacement) const
+    {
+        const auto &gyro = state.gyro;
+        const auto &sensitivity = state.sensitivity;
+        const auto &accel = state.accel;
+        const auto &bg = state.bg;
+        const auto &ba = state.ba;
+        for (size_t i = 1; i < samples_.size(); ++i) {
+            const auto &a = samples_[i - 1];
+            const auto &b = samples_[i];
+            if (b.time <= start) continue;
+            if (a.time >= target) break;
+            const double dt = b.time - a.time;
+            if (!(dt > 0 && dt <= 0.010))
+                return false;
+            // Clip the boundary samples to the two actual IMU-time image stamps.
+            const double begin = std::max(start, a.time);
+            const double end = std::min(target, b.time);
+            if (end <= begin)
+                continue;
+            const double alpha = (0.5 * (begin + end) - a.time) / dt;
+            const Eigen::Vector3d w = a.w + alpha * (b.w - a.w) - bg;
+            const Eigen::Vector3d acc = a.a + alpha * (b.a - a.a) - ba;
+            // A static ray rotates opposite to the body, newest increment on the left.
+            const Eigen::Vector3d delta = gyro * (w - sensitivity * acc) * (begin - end);
+            const double angle = delta.norm();
+            if (!std::isfinite(angle))
+                return false;
+            if (propagate) {
+                const double h = end - begin;
+                const Eigen::Vector3d a0 = rotation.transpose() * (accel * acc) - gravity;
+                displacement += h * (velocity + .5 * h * a0);
+                velocity += h * a0;
+            }
+            if (angle > 1e-12)
+                rotation = Eigen::AngleAxisd(angle, delta / angle) * rotation;
+        }
+        return true;
+    }
+
     struct SamplePair {
         double time;
         Eigen::Vector3d w, a;

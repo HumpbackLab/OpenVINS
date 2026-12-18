@@ -282,11 +282,35 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
 
   // Perform our feature tracking!
   trackFEATS->feed_new_camera(message);
+  update_camera(message, -1);
+}
+
+#ifdef OPENVINS_TIDESENSE
+void VioManager::track_mono(const CameraData &message, MonoTracks &batch) {
+  auto klt = std::dynamic_pointer_cast<TrackKLT>(trackFEATS);
+  if (!klt || message.sensor_ids.size() != 1 || message.sensor_ids.front() != 0)
+    throw std::invalid_argument("Mono pipeline requires KLT on camera 0");
+  klt->track_camera(message, &batch);
+}
+
+void VioManager::feed_tracked_mono(const CameraData &message, const MonoTracks &batch) {
+  rT1 = boost::posix_time::microsec_clock::local_time();
+  auto db = trackFEATS->get_feature_database();
+  for (const auto &obs : batch.observations)
+    db->update_feature(obs.id, obs.timestamp, 0, obs.x, obs.y, obs.nx, obs.ny);
+  update_camera(message, static_cast<int>(batch.tracked));
+}
+#endif
+
+void VioManager::update_camera(const CameraData &message, int tracked) {
 #ifdef OPENVINS_FP32_BACKEND
   nano_ekf::CameraFrame diagnostic(state, message.timestamp);
   if (nano_ekf::options().csv.is_open()) {
-    for (const auto &ids : trackFEATS->get_last_ids())
-      nano_ekf::frame.tracked += ids.second.size();
+    if (tracked >= 0)
+      nano_ekf::frame.tracked = tracked;
+    else
+      for (const auto &ids : trackFEATS->get_last_ids())
+        nano_ekf::frame.tracked += ids.second.size();
   }
 #endif
 

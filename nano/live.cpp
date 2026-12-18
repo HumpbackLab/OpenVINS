@@ -3,7 +3,7 @@
 #include "state/State.h"
 #include "utils/opencv_yaml_parse.h"
 #include "utils/print.h"
-#include "gyro-flow.h"
+#include "mono-pipeline.h"
 #include "ive-frontend.h"
 #include "live-camera-wire.h"
 #include "live-imu.h"
@@ -314,6 +314,30 @@ int main(int argc, char **argv) try
     uint64_t frames = 0, fused = 0, tracked = 0, dropped = 0;
     uint64_t first_stamp = 0, last_stamp = 0, last_sequence = 0;
     double total_ms = 0;
+    auto output = [&](uint64_t stamp, double timestamp, Clock::time_point begin, Clock::time_point end) {
+        total_ms += std::chrono::duration<double, std::milli>(end - begin).count();
+        ++fused;
+        ros2.submit(vio, stamp, timestamp);
+        const auto state = vio.get_state();
+        if (vio.initialized() && std::abs(state->_timestamp - timestamp) < 1e-6) {
+            const Eigen::Vector3d p = state->_imu->pos().cast<double>();
+            const Eigen::Quaterniond q = Eigen::Quaterniond(state->_imu->Rot().cast<double>().transpose()).normalized();
+            if (!p.allFinite() || !q.coeffs().allFinite())
+                throw std::runtime_error("OpenVINS produced a non-finite live pose");
+            ++tracked;
+            poses << stamp << ',' << p.x() << ',' << p.y() << ',' << p.z()
+                  << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w() << '\n';
+            if (!poses)
+                throw std::runtime_error("Cannot write live pose CSV");
+        }
+    };
+    using Pipeline = tidesense_openvins::MonoPipeline;
+    std::unique_ptr<Pipeline> pipeline;
+    if (Pipeline::requested()) {
+        pipeline = std::make_unique<Pipeline>(vio, params, &flow, use_gyro, [&](const Pipeline::Frame &result) {
+            output(result.stamp, result.camera.timestamp, result.start, result.end);
+        });
+    }
     while (!stopping && (!max_frames || frames < max_frames)) {
         // The KLT tracker retains a shallow copy of each frame it uses.
         cv::Mat image(size[1], size[0], CV_8UC1);
@@ -334,7 +358,7 @@ int main(int argc, char **argv) try
             first_stamp = frame.timestamp_ns;
 
         const double timestamp = frame.timestamp_ns * 1e-9;
-        const double target = timestamp + vio.get_state()->_calib_dt_CAMtoIMU->value()(0);
+        const double target = pipeline ? pipeline->target(timestamp) : timestamp + vio.get_state()->_calib_dt_CAMtoIMU->value()(0);
         if (!std::isfinite(target))
             throw std::runtime_error("Invalid camera to IMU time offset");
         if (!imu.through(target, [&](const ImuSample &raw) {
@@ -342,35 +366,29 @@ int main(int argc, char **argv) try
                 sample.timestamp = raw.stamp_ns * 1e-9;
                 sample.wm = Eigen::Map<const Eigen::Vector3d>(raw.gyro.data());
                 sample.am = Eigen::Map<const Eigen::Vector3d>(raw.accel.data());
-                if (use_gyro)
-                    flow.push(sample);
-                vio.feed_measurement_imu(sample);
+                if (pipeline) {
+                    pipeline->push(sample);
+                } else {
+                    if (use_gyro) flow.push(sample);
+                    vio.feed_measurement_imu(sample);
+                }
             }))
             continue; // The camera preceded the start of the paired IMU stream.
         const auto begin = Clock::now();
-        flow.prepare(target, *vio.get_state(), use_gyro && vio.initialized_time() >= 0);
         ov_core::CameraData data;
         data.timestamp = timestamp;
         data.sensor_ids = {0};
         data.images = {image};
         data.masks = {mask};
-        vio.feed_measurement_camera(data);
-        total_ms += std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
-        ++fused;
-        ros2.submit(vio, frame.timestamp_ns, timestamp);
-        const auto state = vio.get_state();
-        if (vio.initialized() && std::abs(state->_timestamp - timestamp) < 1e-6) {
-            const Eigen::Vector3d p = state->_imu->pos().cast<double>();
-            const Eigen::Quaterniond q = Eigen::Quaterniond(state->_imu->Rot().cast<double>().transpose()).normalized();
-            if (!p.allFinite() || !q.coeffs().allFinite())
-                throw std::runtime_error("OpenVINS produced a non-finite live pose");
-            ++tracked;
-            poses << frame.timestamp_ns << ',' << p.x() << ',' << p.y() << ',' << p.z()
-                  << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w() << '\n';
-            if (!poses)
-                throw std::runtime_error("Cannot write live pose CSV");
+        if (pipeline) {
+            pipeline->submit(frame.timestamp_ns, data, begin);
+        } else {
+            flow.prepare(target, *vio.get_state(), use_gyro && vio.initialized_time() >= 0);
+            vio.feed_measurement_camera(data);
+            output(frame.timestamp_ns, timestamp, begin, Clock::now());
         }
     }
+    if (pipeline) pipeline->drain();
     if (!camera.finish())
         throw std::runtime_error("Camera worker failed during shutdown; check the board log");
     std::cout << "frames=" << frames << " imu_fused=" << fused << " poses=" << tracked << " dropped=" << dropped

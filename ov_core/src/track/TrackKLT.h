@@ -23,6 +23,7 @@
 #define OV_CORE_TRACK_KLT_H
 
 #include "TrackBase.h"
+#include "MonoTracks.h"
 
 namespace ov_core {
 
@@ -60,7 +61,8 @@ public:
    * @brief Process a new image
    * @param message Contains our timestamp, images, and camera ids
    */
-  void feed_new_camera(const CameraData &message) override;
+  void feed_new_camera(const CameraData &message) override { track_camera(message, nullptr); }
+  void track_camera(const CameraData &message, MonoTracks *batch);
 
 protected:
   /**
@@ -68,7 +70,7 @@ protected:
    * @param message Contains our timestamp, images, and camera ids
    * @param msg_id the camera index in message data vector
    */
-  void feed_monocular(const CameraData &message, size_t msg_id);
+  void feed_monocular(const CameraData &message, size_t msg_id, MonoTracks *batch = nullptr);
 
   /**
    * @brief Process new stereo pair of images

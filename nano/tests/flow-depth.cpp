@@ -56,6 +56,30 @@ int main()
     assert(flow_prior.depth.translation.isApprox(V(-.1f, -.005f, 0)));
     propagate(s, D::Zero(), D::Zero(), true);
     assert(!flow_prior.valid && flow_prior.depth.translation.isZero());
+    // A one-frame-old snapshot needs velocity integration up to the LK
+    // source time, but must not include the first interval's displacement.
+    {
+        GyroFlow flow;
+        auto state = flow.snapshot(s);
+        s.velocity.setZero(); // Subsequent corrections cannot alias the snapshot.
+        for (int i = 0; i <= 21; ++i)
+            flow.push(Sample{1. + i * .005, D::Zero(), D(0, 4, 9.81)});
+        flow.prepare(1.05, state, true);
+        flow.prepare(1.10, state, true);
+        assert(flow_prior.valid && flow_prior.depth.translation.isApprox(V(-.1f, -.015f, 0)));
+    }
+    {
+        GyroFlow flow;
+        auto state = flow.snapshot(s);
+        state.velocity = D(2, 0, 0);
+        for (int i = 0; i <= 21; ++i)
+            if (i < 3 || i > 6)
+                flow.push(Sample{1. + i * .005, D(0, 0, 2), D(0, 0, 9.81)});
+        flow.prepare(1.05, state, true);
+        flow.prepare(1.10, state, true);
+        assert(flow_prior.valid && flow_prior.depth.translation.isZero());
+        assert(flow_prior.rotation.isApprox(Eigen::AngleAxisf(-.1f, V::UnitZ()).toRotationMatrix()));
+    }
     s.velocity.setZero();
     s.offset = D(.2, 0, 0);
     propagate(s, D(0, 0, 2));

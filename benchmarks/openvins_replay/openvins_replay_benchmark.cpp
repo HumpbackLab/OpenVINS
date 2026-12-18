@@ -1,4 +1,6 @@
 #include "mixed-covariance.h"
+#include "mono-pipeline.h"
+#include <atomic>
 #include "replay-ros2.h"
 #include "replay-zupt.h"
 #include "euroc_dataset.h"
@@ -228,6 +230,63 @@ int main(int argc, char **argv) try {
     trajectory << "#frame_timestamp_ns,state_timestamp,qx,qy,qz,qw,px,py,pz,vx,vy,vz,cov_min_diag,cov_asym_max\n";
     trajectory << std::setprecision(17);
   }
+  using Pipeline = tidesense_openvins::MonoPipeline;
+  const bool dual = Pipeline::requested();
+  std::atomic<std::size_t> measured{0};
+  std::vector<double> periods, tracking;
+  auto previous_end = Clock::now();
+  auto previous_cpu = std::clock();
+  auto output = [&](uint64_t stamp, double timestamp, double imu_target, Clock::time_point start,
+                    std::clock_t cpu_start, double decode, double front_ms) {
+    if (stationary) stationary->update(vio, stamp, timestamp, imu_target);
+    const std::clock_t cpu_end = std::clock();
+    const auto end = Clock::now();
+    const double period = milliseconds(previous_end, end);
+    previous_end = end;
+    const double cpu_time = 1000.0 * static_cast<double>(cpu_end - (dual ? previous_cpu : cpu_start)) / CLOCKS_PER_SEC;
+    previous_cpu = cpu_end;
+    ros2.submit(vio, stamp, timestamp);
+    if (trajectory && vio.initialized()) {
+      const auto sample_state = vio.get_state();
+      const auto q = sample_state->_imu->quat();
+      const auto p = sample_state->_imu->pos();
+      const auto v = sample_state->_imu->vel();
+      const auto cov = ov_msckf::StateHelper::get_full_covariance(sample_state);
+      const double cov_min_diag = static_cast<double>(cov.diagonal().minCoeff());
+      const double cov_asym_max = static_cast<double>((cov - cov.transpose()).cwiseAbs().maxCoeff());
+      trajectory << stamp << ',' << sample_state->_timestamp << ','
+                 << q(0) << ',' << q(1) << ',' << q(2) << ',' << q(3) << ','
+                 << p(0) << ',' << p(1) << ',' << p(2) << ','
+                 << v(0) << ',' << v(1) << ',' << v(2) << ','
+                 << cov_min_diag << ',' << cov_asym_max << '\n';
+    }
+    if (vio.initialized() || options.allow_uninitialized) ++eligible_frames;
+    const bool measure = (vio.initialized() || options.allow_uninitialized) &&
+                         eligible_frames > static_cast<std::size_t>(options.warmup);
+    replay_profile::write(stamp, vio.initialized(), measure,
+        decode, milliseconds(start, end),
+        cpu_time, start, end);
+    if (measure) {
+      decode_ms.push_back(decode);
+      vio_ms.push_back(milliseconds(start, end));
+      cpu_ms.push_back(cpu_time);
+      periods.push_back(period);
+      tracking.push_back(front_ms);
+      measured.store(vio_ms.size());
+    }
+  };
+  std::unique_ptr<Pipeline> pipeline;
+  if (dual) {
+    // The generic replay keeps its original unseeded KLT. Live Nano and
+    // sensor-equivalent replays pass a GyroFlow instance instead.
+    const double offset = vio.get_state()->_calib_dt_CAMtoIMU->value()(0);
+    pipeline = std::make_unique<Pipeline>(vio, params, nullptr, false, [&, offset](const Pipeline::Frame &result) {
+      if (stationary)
+        for (const auto &sample : result.imu) stationary->feed(sample);
+      output(result.stamp, result.camera.timestamp, result.camera.timestamp + offset, result.start,
+             0, result.decode_ms, milliseconds(result.start, result.tracked));
+    });
+  }
   for (const auto &frame : dataset.frames) {
     if (options.max_frames && processed >= static_cast<std::size_t>(options.max_frames)) break;
     replay_profile::elapsed.fill(0);
@@ -237,7 +296,7 @@ int main(int argc, char **argv) try {
     if (options.stereo) right = vio_replay::loadGrayImage(frame.right_path);
     const auto decode_end = Clock::now();
     const double timestamp = frame.timestamp_ns * 1e-9;
-    const double imu_target = timestamp + vio.get_state()->_calib_dt_CAMtoIMU->value()(0);
+    const double imu_target = pipeline ? pipeline->target(timestamp) : timestamp + vio.get_state()->_calib_dt_CAMtoIMU->value()(0);
     const auto start = Clock::now();
     const std::clock_t cpu_start = std::clock();
     const bool imu_ready = vio_replay::feedImuThrough(dataset.imu, imu_index, imu_target, [&](const auto &sample) {
@@ -245,8 +304,12 @@ int main(int argc, char **argv) try {
       message.timestamp = sample.timestamp_ns * 1e-9;
       message.wm << sample.wx, sample.wy, sample.wz;
       message.am << sample.ax, sample.ay, sample.az;
-      if (stationary) stationary->feed(message);
-      vio.feed_measurement_imu(message);
+      if (pipeline) {
+        pipeline->push(message);
+      } else {
+        if (stationary) stationary->feed(message);
+        vio.feed_measurement_imu(message);
+      }
     });
     if (!imu_ready) throw std::runtime_error("IMU stream does not cover the current estimated camera boundary");
     ov_core::CameraData camera;
@@ -258,39 +321,21 @@ int main(int argc, char **argv) try {
       if (params.use_mask) camera.masks.push_back(params.masks.at(camera.sensor_ids[i]));
       else camera.masks.emplace_back(image.rows, image.cols, CV_8UC1, cv::Scalar(0));
     }
-    vio.feed_measurement_camera(camera);
-    if (stationary) stationary->update(vio, frame.timestamp_ns, timestamp, imu_target);
-    const std::clock_t cpu_end = std::clock();
-    const auto end = Clock::now();
     ++processed;
-    ros2.submit(vio, frame.timestamp_ns, timestamp);
-    if (trajectory && vio.initialized()) {
-      const auto sample_state = vio.get_state();
-      const auto q = sample_state->_imu->quat();
-      const auto p = sample_state->_imu->pos();
-      const auto v = sample_state->_imu->vel();
-      const auto cov = ov_msckf::StateHelper::get_full_covariance(sample_state);
-      const double cov_min_diag = static_cast<double>(cov.diagonal().minCoeff());
-      const double cov_asym_max = static_cast<double>((cov - cov.transpose()).cwiseAbs().maxCoeff());
-      trajectory << frame.timestamp_ns << ',' << sample_state->_timestamp << ','
-                 << q(0) << ',' << q(1) << ',' << q(2) << ',' << q(3) << ','
-                 << p(0) << ',' << p(1) << ',' << p(2) << ','
-                 << v(0) << ',' << v(1) << ',' << v(2) << ','
-                 << cov_min_diag << ',' << cov_asym_max << '\n';
+    const double decode = milliseconds(decode_start, decode_end);
+    if (pipeline) {
+      pipeline->submit(frame.timestamp_ns, camera, start, decode);
+    } else {
+      vio.feed_measurement_camera(camera);
+      output(frame.timestamp_ns, timestamp, imu_target, start, cpu_start, decode, 0);
     }
-    if (vio.initialized() || options.allow_uninitialized) ++eligible_frames;
-    const bool measure = (vio.initialized() || options.allow_uninitialized) &&
-                         eligible_frames > static_cast<std::size_t>(options.warmup);
-    replay_profile::write(frame.timestamp_ns, vio.initialized(), measure,
-        milliseconds(decode_start, decode_end), milliseconds(start, end),
-        1000.0 * static_cast<double>(cpu_end - cpu_start) / CLOCKS_PER_SEC, start, end);
-    if (measure) {
-      decode_ms.push_back(milliseconds(decode_start, decode_end));
-      vio_ms.push_back(milliseconds(start, end));
-      cpu_ms.push_back(1000.0 * static_cast<double>(cpu_end - cpu_start) / CLOCKS_PER_SEC);
-      if (options.samples > 0 && vio_ms.size() >= static_cast<std::size_t>(options.samples)) break;
+    // With one in flight, drain before issuing a frame beyond --samples.
+    if (options.samples > 0 && measured.load() + 1 >= static_cast<std::size_t>(options.samples)) {
+      if (pipeline) pipeline->drain();
+      if (measured.load() >= static_cast<std::size_t>(options.samples)) break;
     }
   }
+  if (pipeline) pipeline->drain();
   if (vio_ms.empty()) throw std::runtime_error("no measured frames; dataset may be too short to initialize");
   if (options.samples > 0 && vio_ms.size() != static_cast<std::size_t>(options.samples))
     throw std::runtime_error("dataset ended before the requested sample count");
@@ -301,6 +346,7 @@ int main(int argc, char **argv) try {
   replay_profile::finish();
   const auto alg = vio_replay::summarize(vio_ms), cpu = vio_replay::summarize(cpu_ms);
   const auto dec = vio_replay::summarize(decode_ms);
+  const auto interval = vio_replay::summarize(periods);
   const auto stage_rows = loadStageTimings(stage_timing, vio_ms.size());
   std::vector<double> frontend_ms, backend_ms, internal_ms, overhead_ms;
   std::vector<double> propagation_ms, msckf_ms, slam_update_ms, slam_delayed_ms, marginalization_ms;
@@ -308,10 +354,10 @@ int main(int argc, char **argv) try {
     const auto &row = stage_rows[index];
     const double backend = row.propagation_ms + row.msckf_ms + row.slam_update_ms +
                            row.slam_delayed_ms + row.retriangulation_marginalization_ms;
-    frontend_ms.push_back(row.tracking_ms);
+    frontend_ms.push_back(dual ? tracking[index] : row.tracking_ms);
     backend_ms.push_back(backend);
-    internal_ms.push_back(row.total_ms);
-    overhead_ms.push_back(std::max(0.0, vio_ms[index] - row.total_ms));
+    internal_ms.push_back(dual ? tracking[index] + backend : row.total_ms);
+    overhead_ms.push_back(std::max(0.0, vio_ms[index] - internal_ms.back()));
     propagation_ms.push_back(row.propagation_ms);
     msckf_ms.push_back(row.msckf_ms);
     slam_update_ms.push_back(row.slam_update_ms);
@@ -346,8 +392,10 @@ int main(int argc, char **argv) try {
               << ",\"chi2_rejected\":" << ov_msckf::UpdaterMSCKF::replay_chi2_rejected
               << ",\"active_retriangulation\":" << OPENVINS_ACTIVE_RETRIANGULATION
               << ",\"initialized\":" << (vio.initialized() ? "true" : "false") << ",\"frames\":" << processed
+              << ",\"dual_core\":" << (dual ? "true" : "false")
+              << ",\"output_interval_mean_ms\":" << interval.mean << ",\"output_interval_p95_ms\":" << interval.p95
               << ",\"samples\":" << vio_ms.size() << ",\"vio_mean_ms\":" << alg.mean << ",\"vio_p95_ms\":" << alg.p95
-              << ",\"vio_p95_capacity_fps\":" << (1000.0 / alg.p95)
+              << ",\"vio_p95_capacity_fps\":" << (1000.0 / (dual ? interval.p95 : alg.p95))
               << ",\"frontend_mean_ms\":" << frontend.mean << ",\"frontend_p95_ms\":" << frontend.p95
               << ",\"backend_mean_ms\":" << backend.mean << ",\"backend_p95_ms\":" << backend.p95
               << ",\"internal_mean_ms\":" << internal.mean << ",\"internal_p95_ms\":" << internal.p95
@@ -359,7 +407,7 @@ int main(int argc, char **argv) try {
               << ",\"slam_delayed_mean_ms\":" << slam_delayed.mean
               << ",\"retriangulation_marginalization_mean_ms\":" << marginalization.mean
               << ",\"cpu_mean_ms\":" << cpu.mean << ",\"cpu_p95_ms\":" << cpu.p95
-              << ",\"mean_cpu_parallelism\":" << (cpu.mean / alg.mean)
+              << ",\"mean_cpu_parallelism\":" << (cpu.mean / (dual ? interval.mean : alg.mean))
               << ",\"decode_mean_ms\":" << dec.mean << ",\"state_timestamp\":" << state->_timestamp
               << ",\"final_quaternion_xyzw\":[" << final_q(0) << ',' << final_q(1) << ',' << final_q(2) << ',' << final_q(3) << ']'
               << ",\"final_position\":[" << final_p(0) << ',' << final_p(1) << ',' << final_p(2) << ']'
@@ -372,13 +420,14 @@ int main(int argc, char **argv) try {
               << "\n  max SLAM features: " << params.state_options.max_slam_features
               << "\n  active-track re-triangulation: " << OPENVINS_ACTIVE_RETRIANGULATION
               << "\n  initialized: " << (vio.initialized() ? "yes" : "no") << "\n  frames/samples: " << processed << "/" << vio_ms.size()
+              << "\n  output interval mean/p95: " << interval.mean << "/" << interval.p95 << " ms"
               << "\n  VIO mean/p50/p95/max: " << alg.mean << "/" << alg.p50 << "/" << alg.p95 << "/" << alg.maximum
               << " ms\n  frontend mean/p95: " << frontend.mean << "/" << frontend.p95
               << " ms\n  backend mean/p95: " << backend.mean << "/" << backend.p95
               << " ms\n  pipeline overhead mean/p95: " << overhead.mean << "/" << overhead.p95
-              << " ms\n  p95 capacity: " << (1000.0 / alg.p95)
+              << " ms\n  p95 capacity: " << (1000.0 / (dual ? interval.p95 : alg.p95))
               << " fps\n  CPU mean/p95: " << cpu.mean << "/" << cpu.p95 << " ms"
-              << "\n  mean CPU parallelism: " << (cpu.mean / alg.mean)
+              << "\n  mean CPU parallelism: " << (cpu.mean / (dual ? interval.mean : alg.mean))
               << "\n  image decode mean (excluded): " << dec.mean << " ms"
               << "\n  covariance min diagonal/asymmetry: " << cov_min_diag << '/' << cov_asym_max << "\n";
   }
