@@ -60,7 +60,7 @@ bash "$TIDESENSE_SDK/scripts/nano/build.sh" ros2
 bash "$TIDESENSE_SDK/scripts/nano/build.sh" package
 ```
 
-工作区生成的 `$TIDESENSE_SDK/install/nano/openvins-nano.tar.gz` 不含设备标定。通过 Configurator 部署到板级配置指定的目录后，先应用本机的单目相机与 IMU 联合标定。仓库中的 EuRoC 配置只用于回放。
+工作区生成的 `$TIDESENSE_SDK/install/nano/openvins-nano.tar.gz` 包含[测试板的 640×400 单目标定](config/tidesense_nano/)，供首次试跑。通过 Configurator 部署后，实时程序读取 `config/` 下的配置。正式使用前，请完成并应用本机的相机与 IMU 联合标定。EuRoC 配置只用于回放。
 
 ## 同步上游与审查改动
 

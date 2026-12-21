@@ -9,6 +9,13 @@ Copy the contents of `bundle/` to the Nano, including `live/`. Run as root on
 the Nano kernel with LSM6DSO IIO and FSIN support. The live bundle includes
 the matching camera libraries, modules, loader and OV9281 register table.
 
+Live mode reads `config/` by default. The bundle includes a
+[reference Nano calibration](../config/tidesense_nano/) for a first run.
+Calibrate each board before relying on its poses. Apply the result with
+TideConfigurator or set `OPENVINS_CONFIG_DIR` to your calibration directory.
+The bundle omits `camera.conf` and uses the camera defaults. Live mode picks up
+an optional `camera.conf` in the calibration directory unless `OPENVINS_CAMERA_CONFIG` is set.
+
 Use a Nano-specific OpenVINS calibration directory with `max_cameras: 1`,
 native OV9281 resolution `[640, 400]`, camera intrinsics, camera-to-LSM6DSO
 extrinsics, and IMU noise parameters for this board. Use the LSM6DSO sensor
@@ -19,8 +26,7 @@ defined so that camera timestamp plus the shift is the IMU time. Set
 full-field sub-sampling mode. Record the AprilGrid in this mode to calibrate it.
 
 ```sh
-OPENVINS_BACKEND=mixed OPENVINS_CONFIG_DIR=/path/to/nano-calibration \
-    sh run-board.sh live nano 0
+OPENVINS_BACKEND=mixed sh run-board.sh live nano 0
 ```
 
 Set the frame limit to a positive number for a finite run. Live VIO defaults

@@ -51,9 +51,13 @@ case "$mode" in
         test -r "$OPENVINS_GAUSSIAN_MODEL"
         ;;
     live)
-        if [ -z "${OPENVINS_CONFIG_DIR:-}" ] || [ "$#" -gt 3 ]; then
-            echo "Usage: OPENVINS_CONFIG_DIR=/path/to/nano-calibration $0 live [result-name] [frames]" >&2
+        if [ "$#" -gt 3 ]; then
+            echo "Usage: $0 live [result-name] [frames]" >&2
             exit 2
+        fi
+        config=${OPENVINS_CONFIG_DIR:-config}
+        if [ -z "${OPENVINS_CAMERA_CONFIG:-}" ] && [ -f "$config/camera.conf" ]; then
+            export OPENVINS_CAMERA_CONFIG="$config/camera.conf"
         fi
         runner=${runner}_live
         test -x live/bin/openvins-camera-worker

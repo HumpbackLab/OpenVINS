@@ -49,6 +49,9 @@ sed -i -E \
     -e 's/^downsample_cameras: false/downsample_cameras: true/' \
     "$out/bundle/share/half120/estimator_config.yaml"
 install -m 0755 "$here/run-board.sh" "$out/bundle/run-board.sh"
+install -d "$out/bundle/config"
+install -m 0644 "$root/config/tidesense_nano/"{estimator_config.yaml,kalibr_imu_chain.yaml,kalibr_imucam_chain.yaml} \
+    "$out/bundle/config/"
 
 cmake -S "$here/live-camera" -B "$out/camera-build" \
     -DCMAKE_TOOLCHAIN_FILE="$cam/cmake/cv610-musl.cmake" \
